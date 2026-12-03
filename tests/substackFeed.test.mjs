@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchPodcastFeed, fetchRemoteText, PrivateFeedError } from '../src/services/podcastService.ts';
 import { substackFeedEndpoint, substackFeedHeader } from '../src/services/substackFeed.ts';
+import { feedRelayEndpoint } from '../src/services/feedRelay.ts';
 import { substackFeedPlugin } from '../server/substackFeed.ts';
 
 const feed = 'https://api.substack.com/feed/podcast/12/s/34/private/sample.rss?sig=a%2Fb+c&part=2';
@@ -42,10 +43,11 @@ test('public feeds can still load through the public fallback', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
     calls.push(url);
     if (url === publicFeed) throw new TypeError('Failed to fetch');
+    if (url === feedRelayEndpoint) return new Response(null, { status: 404 });
     return new Response(xml);
   });
   await fetchPodcastFeed(publicFeed);
-  assert.deepEqual(calls, [publicFeed, 'https://api.allorigins.win/raw?url=' + encodeURIComponent(publicFeed)]);
+  assert.deepEqual(calls, [publicFeed, feedRelayEndpoint, 'https://api.allorigins.win/raw?url=' + encodeURIComponent(publicFeed)]);
 });
 
 test('a Substack setup page prompts for the RSS link without sending the URL anywhere', async t => {
@@ -89,8 +91,13 @@ test('public remote files fall back to a proxy and send the requested Accept hea
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     calls.push([url, init.headers?.Accept]);
     if (url === file) throw new TypeError('Failed to fetch');
+    if (url === feedRelayEndpoint) return new Response(null, { status: 404 });
     return new Response('WEBVTT');
   });
   assert.equal(await fetchRemoteText(file, { accept: 'text/vtt' }), 'WEBVTT');
-  assert.deepEqual(calls, [[file, 'text/vtt'], ['https://api.allorigins.win/raw?url=' + encodeURIComponent(file), 'text/vtt']]);
+  assert.deepEqual(calls, [
+    [file, 'text/vtt'],
+    [feedRelayEndpoint, 'text/vtt'],
+    ['https://api.allorigins.win/raw?url=' + encodeURIComponent(file), 'text/vtt'],
+  ]);
 });

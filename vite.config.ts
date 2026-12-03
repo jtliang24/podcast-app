@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import mkcert from 'vite-plugin-mkcert'
 import { substackFeedPlugin } from './server/substackFeed'
+import { feedRelayPlugin } from './server/feedRelay'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
@@ -15,6 +16,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     substackFeedPlugin,
+    feedRelayPlugin,
     react(),
     mkcert({
       hosts: ['localhost', '127.0.0.1', '192.168.1.153', '192.168.1.153.sslip.io'],

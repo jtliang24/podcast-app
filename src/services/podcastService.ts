@@ -1,6 +1,7 @@
 import { XMLParser, XMLBuilder } from 'fast-xml-parser';
 import type { Podcast, Episode, InlineChapter, TranscriptRef } from '../types';
 import { isPrivateSubstackFeed, isSubstackHost, substackFeedEndpoint, substackFeedHeader } from './substackFeed.ts';
+import { feedRelayEndpoint, feedRelayHeader } from './feedRelay.ts';
 import { AndroidHttp, isAndroid } from './android.ts';
 
 const FEED_REQUEST_TIMEOUT_MS = 10_000;
@@ -39,11 +40,19 @@ function feedSources(url: URL): { name: string, url: string, request?: RequestIn
   return publicSources(url);
 }
 
-/** The publisher first, then (on the web) public CORS proxies. */
+/**
+ * The publisher first, then (on the web) the app server's relay and public CORS proxies. The relay only exists
+ * when the Vite server hosts the app; elsewhere its request fails and the proxies are tried.
+ */
 function publicSources(url: URL): { name: string, url: string, request?: RequestInit }[] {
-  const sources = [{ name: 'Publisher', url: url.href }];
+  const sources: { name: string, url: string, request?: RequestInit }[] = [{ name: 'Publisher', url: url.href }];
   if (isAndroid) return sources;
 
+  sources.push({
+    name: 'Feed relay',
+    url: feedRelayEndpoint,
+    request: { method: 'POST', redirect: 'error', headers: { [feedRelayHeader]: url.href } },
+  });
   const encodedUrl = encodeURIComponent(url.href);
   const proxyKey = import.meta.env?.VITE_CORSPROXY_KEY?.trim();
   if (proxyKey) {
@@ -119,7 +128,9 @@ async function loadFromSources<T>(
   for (const source of sources) {
     const controller = new AbortController();
     const relay = source.url === substackFeedEndpoint;
-    const timeout = setTimeout(() => controller.abort(), relay ? 30_000 : FEED_REQUEST_TIMEOUT_MS);
+    // Relays follow redirects for up to 30 s on the server, so wait that long for them.
+    const serverRelay = relay || source.url === feedRelayEndpoint;
+    const timeout = setTimeout(() => controller.abort(), serverRelay ? 30_000 : FEED_REQUEST_TIMEOUT_MS);
     try {
       const native = isAndroid ? await AndroidHttp.get({ url: source.url, privateFeed: options.nativePrivateFeed, accept: options.accept }) : null;
       const request = options.sendAccept
