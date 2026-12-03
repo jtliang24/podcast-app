@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nextEpisode, moveQueuedEpisode, normalizeState, orderedQueue, queueEpisode, removeQueuedEpisode } from '../src/services/playbackQueue.ts';
+import {
+  nextEpisode, moveQueuedEpisode, normalizeState, orderedQueue, queueEpisode, removeQueuedEpisode, switchQueuedEpisode,
+} from '../src/services/playbackQueue.ts';
 import { applyBatch, newProfile, recordEdit, seedProfile } from '../src/services/profileChanges.ts';
 
 const episode = id => ({ id, title: id, audioUrl: `https://example.org/${id}.mp3` });
@@ -43,6 +45,18 @@ test('direct playback consumes only the selected episode and every handoff reeva
     queue = removeQueuedEpisode(queue, expected.id);
   }
   assert.equal(nextEpisode(queue), null);
+});
+
+test('switching episodes puts the replaced episode at the top of the queue', () => {
+  let queue = { primary: [b], secondary: [c, d] };
+  queue = switchQueuedEpisode(queue, c, a);
+  assert.deepEqual(queue, { primary: [a, b], secondary: [d] });
+  queue = switchQueuedEpisode(queue, a, c);
+  assert.deepEqual(queue, { primary: [c, b], secondary: [d] });
+  queue = switchQueuedEpisode(queue, e, b);
+  assert.deepEqual(queue, { primary: [b, c], secondary: [d] });
+  assert.deepEqual(switchQueuedEpisode(queue, d), { primary: [b, c], secondary: [] });
+  assert.deepEqual(switchQueuedEpisode(queue, b, b), { primary: [c], secondary: [d] });
 });
 
 test('legacy snapshots keep the saved current episode and migrate waiting entries in order', () => {

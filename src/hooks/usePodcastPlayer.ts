@@ -6,7 +6,7 @@ import type { ResumePoint } from '../services/driveSync';
 import type { StateUpdate } from '../services/profileChanges';
 import { recordPodcastPlay } from '../services/subscriptionSort';
 import { speedFor } from '../services/preferences';
-import { nextEpisode, removeQueuedEpisode } from '../services/playbackQueue';
+import { nextEpisode, removeQueuedEpisode, switchQueuedEpisode } from '../services/playbackQueue';
 import { useSleepTimer } from './useSleepTimer';
 
 export interface UsePodcastPlayerProps {
@@ -72,8 +72,8 @@ export function usePodcastPlayer({
     } catch { /* Position state unavailable on this platform. */ }
   }, []);
 
-  const checkpoint = useCallback((urgent: boolean, { started = false, time: seekTime, consume = false }: {
-    started?: boolean; time?: number; consume?: boolean;
+  const checkpoint = useCallback((urgent: boolean, { started = false, time: seekTime, consume = false, demote }: {
+    started?: boolean; time?: number; consume?: boolean; demote?: Episode;
   } = {}) => {
     const audio = audioRef.current;
     const item = selected.current;
@@ -87,12 +87,13 @@ export function usePodcastPlayer({
       lastUpdated: Date.now(),
     };
     // Save the current episode separately and consume its queue entry when playback is selected.
+    // A demoted episode, the one this selection replaced, returns to the top of the queue.
     void updateState(prev => ({
       ...prev, lastPlayingEpisode: episode,
       playbackProgress: { ...prev.playbackProgress, [episodeUrl]: progress },
       podcastLastPlayed: started ? recordPodcastPlay(prev.podcastLastPlayed, episode.podcastId, progress.lastUpdated)
         : prev.podcastLastPlayed,
-      queue: consume ? removeQueuedEpisode(prev.queue, episode.id) : prev.queue,
+      queue: consume ? switchQueuedEpisode(prev.queue, episode, demote) : prev.queue,
     }), urgent, !urgent);
   }, [updateState]);
 
@@ -121,12 +122,14 @@ export function usePodcastPlayer({
     });
   }, [ready]);
 
-  const select = useCallback((episode: Episode, time: number, autoplay: boolean) => {
+  // With `demote`, an unfinished episode this replaces moves to the top of the queue instead of leaving it.
+  const select = useCallback((episode: Episode, time: number, autoplay: boolean, demote = false) => {
     const audio = audioRef.current;
     if (!ready || !audio) return;
     // Changing episodes mid-fade ends the sleep timer at full volume, as pausing does.
     cancelSleepFade();
     const old = selected.current;
+    const previous = demote && old && !old.ending ? old.episode : undefined;
     if (old?.started && old.episode.audioUrl !== episode.audioUrl) checkpoint(true);
     if (old) old.started = false;
     audio.pause();
@@ -138,7 +141,7 @@ export function usePodcastPlayer({
     setCurrentTime(time);
     setDuration(episode.duration || 0);
     setPlaybackError(false);
-    if (autoplay && old?.episode.id !== episode.id) checkpoint(true, { time, consume: true });
+    if (autoplay && old?.episode.id !== episode.id) checkpoint(true, { time, consume: true, demote: previous });
 
     // Preload audio metadata and saved position. A cold offline launch may precede the download list.
     const attach = (blob: Blob | null) => {
@@ -244,7 +247,7 @@ export function usePodcastPlayer({
   const playEpisode = useCallback((episode: Episode) => {
     setRemoteOffer(null);
     if (selected.current?.episode.id === episode.id) togglePlay();
-    else select(episode, state.playbackProgress[episode.audioUrl]?.currentTime ?? 0, true);
+    else select(episode, state.playbackProgress[episode.audioUrl]?.currentTime ?? 0, true, true);
   }, [select, state.playbackProgress, togglePlay]);
 
   const continueListening = () => {

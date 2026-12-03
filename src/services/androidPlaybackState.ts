@@ -3,7 +3,7 @@ import type { AndroidPlaybackState, AndroidSleepState, AndroidTrack } from './an
 import { resumePoint } from './driveSync.ts';
 import { getPreferences, speedFor } from './preferences.ts';
 import { recordPodcastPlay } from './subscriptionSort.ts';
-import { orderedQueue, removeQueuedEpisode } from './playbackQueue.ts';
+import { orderedQueue, queueEpisode, removeQueuedEpisode } from './playbackQueue.ts';
 import type { SleepTimer } from './sleepTimer.ts';
 
 /** How far a reported `time` timer may drift from the one shown before it's replaced. */
@@ -78,6 +78,8 @@ export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackS
     if (previous?.lastUpdated > change.updated) continue;
     if (change.finished || (change.selected && previous?.lastUpdated !== change.updated)) {
       queue = removeQueuedEpisode(queue, id);
+    } else if (change.demoted && previous?.lastUpdated !== change.updated) {
+      queue = queueEpisode(queue, change.episode, 'play-next');
     }
     if (change.finished) {
       delete playbackProgress[audioUrl];

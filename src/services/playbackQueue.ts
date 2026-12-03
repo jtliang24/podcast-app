@@ -50,6 +50,12 @@ export function queueEpisode(queue: EpisodeQueue, episode: Episode, action: Queu
   return insertEpisode(queue, episode, tier, before);
 }
 
+/** Takes `episode` out of the queue to play it, and puts `previous`, the episode it replaces, at the top. */
+export function switchQueuedEpisode(queue: EpisodeQueue, episode: Episode, previous?: Episode): EpisodeQueue {
+  const remaining = removeQueuedEpisode(queue, episode.id);
+  return previous && previous.id !== episode.id ? queueEpisode(remaining, previous, 'play-next') : remaining;
+}
+
 export function moveQueuedEpisode(queue: EpisodeQueue, id: string, tier: QueueTier, beforeId?: string): EpisodeQueue {
   if (id === beforeId) return queue;
   const episode = queue.primary.find(item => item.id === id) ?? queue.secondary.find(item => item.id === id);

@@ -252,8 +252,10 @@ public class PlaybackService extends MediaSessionService {
                     setQueue(options.optJSONArray("queue"));
                     break;
                 case "select":
-                    checkpoint(true);
-                    select(Track.from(options.getJSONObject("track")), options.optBoolean("autoplay"));
+                    Track selection = Track.from(options.getJSONObject("track"));
+                    if (options.optBoolean("demote")) demote(selection);
+                    else checkpoint(true);
+                    select(selection, options.optBoolean("autoplay"));
                     recordSelection();
                     break;
                 case "toggle":
@@ -561,6 +563,19 @@ public class PlaybackService extends MediaSessionService {
         if (autoplay) player.play();
     }
 
+    /**
+     * Saves the current track and moves it to the top of the queue before {@code next} replaces it. A finished track
+     * leaves the queue as usual.
+     */
+    private void demote(@Nullable Track next) {
+        if (current == null || next == null || current.id().equals(next.id())) return;
+        if (player.getPlaybackState() == Player.STATE_ENDED) return;
+        Track demoted = current.at(position());
+        queue.removeIf(waiting -> waiting.id().equals(demoted.id()));
+        queue.add(0, demoted);
+        record(demoted, position(), length(), false, true, false, true);
+    }
+
     private void toggle() {
         if (current == null) return;
         if (invalidSource || player.getPlayerError() != null) {
@@ -615,14 +630,15 @@ public class PlaybackService extends MediaSessionService {
     }
 
     private void record(Track track, long time, long duration, boolean finished, boolean urgent) {
-        record(track, time, duration, finished, urgent, false);
+        record(track, time, duration, finished, urgent, false, false);
     }
 
     private void recordSelection() {
-        if (current != null) record(current, position(), length(), false, true, true);
+        if (current != null) record(current, position(), length(), false, true, true, false);
     }
 
-    private void record(Track track, long time, long duration, boolean finished, boolean urgent, boolean selected) {
+    private void record(Track track, long time, long duration, boolean finished, boolean urgent, boolean selected,
+        boolean demoted) {
         String key = changeKey(track.episode, finished);
         JSONObject previous = pending.remove(key);
         boolean urgentChange = urgent || (previous != null && previous.optBoolean("urgent"));
@@ -631,7 +647,9 @@ public class PlaybackService extends MediaSessionService {
             .put("time", time / 1000.0).put("duration", duration / 1000.0)
             .put("updated", updated).put("finished", finished)
             .put("downloadCleanup", finished && autoRemoveFinishedDownloads)
-            .put("selected", selected || (previous != null && previous.optBoolean("selected")))
+            // A demoted track is back in the queue, so an earlier selection no longer consumes it.
+            .put("selected", !demoted && (selected || (previous != null && previous.optBoolean("selected"))))
+            .put("demoted", demoted)
             .put("lastPlayed", finished ? updated : lastPlayed)
             .put("urgent", urgentChange).put("revision", ++revision);
         pending.put(key, change);

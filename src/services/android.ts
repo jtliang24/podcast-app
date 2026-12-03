@@ -20,6 +20,8 @@ export interface PlaybackChange {
   updated: number;
   finished?: boolean;
   selected?: boolean;
+  /** The episode was replaced by a `select` with `demote`, so it returns to the top of the queue. */
+  demoted?: boolean;
   lastPlayed?: number;
   downloadCleanup?: boolean;
   revision?: number;
@@ -54,6 +56,8 @@ interface PlaybackCommand {
   queue?: AndroidTrack[];
   track?: AndroidTrack;
   autoplay?: boolean;
+  /** For `select`: move the unfinished episode being replaced to the top of the queue. */
+  demote?: boolean;
   time?: number;
   revision?: number;
   updated?: number;

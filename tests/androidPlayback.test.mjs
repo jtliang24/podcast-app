@@ -69,6 +69,27 @@ test('consumes direct selections made before the native journal reconciles', () 
   assert.deepEqual(restored.playedEpisodes, {});
 });
 
+test('an episode replaced by a direct selection returns to the top of the queue once', () => {
+  const state = {
+    ...INITIAL_STATE, lastPlayingEpisode: first, queue: { primary: [third], secondary: [second] },
+  };
+  const playback = {
+    episode: second,
+    changes: [
+      { episode: first, time: 20, duration: 60, updated: 100, demoted: true },
+      { episode: second, time: 0, duration: 60, updated: 101, selected: true },
+    ],
+  };
+  const switched = applyAndroidPlayback(state, playback);
+  assert.equal(switched.lastPlayingEpisode, second);
+  assert.deepEqual(switched.queue, { primary: [first, third], secondary: [] });
+  assert.equal(switched.playbackProgress[first.audioUrl].currentTime, 20);
+
+  // The same snapshot again, before the service hears it was saved, leaves later queue edits alone.
+  const edited = { ...switched, queue: { primary: [third], secondary: [first] } };
+  assert.deepEqual(applyAndroidPlayback(edited, playback).queue, edited.queue);
+});
+
 test('recently played survives a completion and ignores seek-only or older checkpoints', () => {
   const firstTrack = { ...first, podcastId: 'feed-a' };
   const secondTrack = { ...second, podcastId: 'feed-b' };

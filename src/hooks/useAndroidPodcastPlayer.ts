@@ -126,7 +126,9 @@ export function useAndroidPodcastPlayer({
       togglePlay();
     } else {
       setRemoteOffer(null);
-      void request({ action: 'select', track: androidPlaybackTrack(storage.current.state, episode), autoplay: true });
+      void request({
+        action: 'select', track: androidPlaybackTrack(storage.current.state, episode), autoplay: true, demote: true,
+      });
     }
   }, [currentEpisode, request, togglePlay]);
   const skip = useCallback((seconds: number) => {
