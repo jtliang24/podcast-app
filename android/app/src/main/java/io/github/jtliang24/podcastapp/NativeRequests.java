@@ -17,6 +17,8 @@ final class NativeRequests {
     private static final Set<String> ACCEPT_TYPES = Set.of(
         "application/rss+xml", "application/xml", "text/xml", "application/json",
         "text/vtt", "application/x-subrip", "application/srt", "text/html", "text/plain");
+    /** Matches the Fetch standard's limit; chains of podcast analytics prefixes plus CDN hops can exceed 5. */
+    private static final int MAX_REDIRECTS = 20;
 
     private NativeRequests() {}
 
@@ -50,7 +52,7 @@ final class NativeRequests {
         if (privateFeed && !target.getRawPath().startsWith("/feed/podcast/")) {
             throw new IOException("Invalid private feed");
         }
-        for (int redirects = 0; redirects <= 5; redirects++) {
+        for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
             if (privateFeed && !privateFeedHost(target)) throw new IOException("Invalid private feed host");
 
             HttpURLConnection connection = (HttpURLConnection) target.toURL().openConnection();
