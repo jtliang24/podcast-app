@@ -24,6 +24,8 @@ export default defineConfig(({ mode }) => ({
     VitePWA({
       disable: mode === 'android',
       registerType: 'autoUpdate',
+      // Cloudflare Access only admits requests that carry its cookie, which manifest requests omit by default.
+      useCredentials: mode === 'online',
       includeAssets: ['favicon.svg', 'icons.svg'],
       manifest: {
         name: 'Podcast Player',

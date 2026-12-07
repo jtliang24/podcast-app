@@ -42,7 +42,8 @@ function feedSources(url: URL): { name: string, url: string, request?: RequestIn
 
 /**
  * The publisher first, then (on the web) the app server's relay and public CORS proxies. The relay only exists
- * when the Vite server hosts the app; elsewhere its request fails and the proxies are tried.
+ * when the Vite server or the Cloudflare Worker (server/worker.ts) hosts the app; elsewhere its request fails and
+ * the proxies are tried.
  */
 function publicSources(url: URL): { name: string, url: string, request?: RequestInit }[] {
   const sources: { name: string, url: string, request?: RequestInit }[] = [{ name: 'Publisher', url: url.href }];

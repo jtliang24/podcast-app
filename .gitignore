@@ -38,3 +38,4 @@ dev-dist/
 *.p12
 keystore.properties
 /.plan/
+.wrangler/
