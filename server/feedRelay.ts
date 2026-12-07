@@ -6,13 +6,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Plugin, PreviewServer, ViteDevServer } from 'vite';
 import { feedRelayEndpoint, feedRelayHeader } from '../src/services/feedRelay.ts';
-
-/** Matches the Fetch standard's limit; podcast hosts often chain analytics prefixes and CDN hops. */
-const MAX_REDIRECTS = 20;
-/** Large back catalogs make some feeds tens of megabytes. */
-const MAX_BYTES = 64 * 1024 * 1024;
-const TIMEOUT_MS = 30_000;
-const REDIRECTS = [301, 302, 303, 307, 308];
+import { MAX_BYTES, MAX_REDIRECTS, REDIRECTS, TIMEOUT_MS } from './relayLimits.ts';
 
 /** Addresses the relay never connects to, so it cannot reach this machine or its local network. */
 const nonPublic = new BlockList();
