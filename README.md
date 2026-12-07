@@ -58,7 +58,8 @@ A modern, local-first podcast listening application designed for privacy, portab
 
 The app tries podcast feeds directly. If the browser cannot read a feed,
 `npm run dev`, `npm run preview`, and `npm run start-app` fetch it through the
-app's own server, which only connects to public internet addresses. Otherwise
+app's own server, which only connects to public internet addresses. The online
+deployment serves the same relay from a Cloudflare Worker. Otherwise
 the app uses a CORS proxy. Set `VITE_CORSPROXY_KEY` in `.env` to enable
 CorsProxy before the public AllOrigins fallback. Use a browser key restricted to
 your app's domains.
@@ -68,7 +69,9 @@ Private podcast feed → Set up podcast**. If the browser cannot read the feed
 directly, `npm run dev`, `npm run preview`, and `npm run start-app` can fetch
 it through the app's own server. Private Substack feeds skip public proxies.
 Serving only the static `dist/` files requires a separate implementation of
-`POST /api/substack-feed` for this fallback.
+`POST /api/feed` and `POST /api/substack-feed` for these fallbacks; the
+Cloudflare Worker in [Deploying online](#deploying-online-cloudflare) provides
+both.
 
 Run the development server with HTTPS enabled:
 ```bash
@@ -81,6 +84,83 @@ Build the project for production:
 ```bash
 npm run build
 ```
+
+## Deploying online (Cloudflare)
+
+`npm run deploy` publishes the app to Cloudflare Workers at
+`https://podcast.jtliang.com`. The Worker (`server/worker.ts`) serves the
+built `dist/` files and the two feed relays; `wrangler.jsonc` configures it.
+`npm run dev`, `npm run preview`, and `npm run start-app` are unchanged and keep
+using the Vite server.
+
+The relay fetches any public URL for whoever can reach it, so put the site
+behind Cloudflare Access before the first deploy. The Worker has no
+`workers.dev` address, so Access guards the only way in.
+
+| Command | What it does |
+| --- | --- |
+| `npm run build:online` | Builds `dist/` in `online` mode. |
+| `npm run preview:online` | Builds, then runs the Worker and assets locally at <http://localhost:8787>. |
+| `npm run deploy` | Builds, then uploads the Worker and assets. |
+
+### First-time setup
+
+1. **Create a Cloudflare account** on the free plan at
+   <https://dash.cloudflare.com>.
+2. **Log in from the CLI**: `npx wrangler login`. It opens a browser to
+   authorize Wrangler.
+3. **Set online environment variables (optional).** Online mode reads `.env`,
+   then `.env.online.local`, which Git ignores. Put values that differ for the
+   online domain there, such as `VITE_GOOGLE_CLIENT_ID` or a
+   `VITE_CORSPROXY_KEY` restricted to `podcast.jtliang.com`.
+4. **Test locally**: `npm run preview:online`, then open
+   <http://localhost:8787> and add a feed that blocks browser requests, such as
+   an Audioboom feed. Google sign-in only works there if
+   `http://localhost:8787` is an authorized origin of the OAuth client.
+5. **Move `jtliang.com` to Cloudflare DNS** (skip if it is already there). A
+   Worker custom domain needs the zone on Cloudflare.
+   - In the dashboard, choose **Add a domain**, enter `jtliang.com`, and pick
+     the Free plan.
+   - Compare the imported DNS records with your current ones, especially mail
+     (`MX`, SPF/DKIM `TXT`) and existing sites.
+   - At your registrar, replace the nameservers with the two Cloudflare shows,
+     then wait until the zone is **Active**.
+   - Do not create a `podcast` record. Deploying creates it.
+6. **Protect the domain with Cloudflare Access** before deploying.
+   - Open **Zero Trust**. The first time, choose a team name and the **Free**
+     plan; Cloudflare may ask for a payment method even on the free plan.
+   - Go to **Access → Applications → Add an application → Self-hosted**, and
+     set the application domain to `podcast.jtliang.com`.
+   - Add a policy with action **Allow** that includes **Emails** for your
+     address and anyone else who should use the app.
+   - Set the session duration to something long, such as 1 month, so the
+     installed app rarely asks you to sign in again.
+   - The default login method sends a one-time PIN by email. You can add Google
+     as a login method instead.
+7. **Deploy**: `npm run deploy`. Wrangler uploads the Worker and assets and
+   attaches `podcast.jtliang.com`, creating its DNS record and certificate. The
+   first certificate can take a few minutes.
+8. **Check Access.** In a private browser window,
+   <https://podcast.jtliang.com> should show the Cloudflare sign-in page, and
+   `curl -i -X POST https://podcast.jtliang.com/api/feed` should return a
+   redirect to the Access login rather than reach the relay.
+9. **Allow Google sign-in from the new origin.** In Google Cloud Console →
+   **APIs & Services → Credentials**, open the Web OAuth client and add
+   `https://podcast.jtliang.com` under **Authorized JavaScript origins**. While
+   the consent screen is in testing, list every account that signs in as a test
+   user. If you use `VITE_CORSPROXY_KEY`, allow the domain on that key too.
+10. **Install the app.** Open <https://podcast.jtliang.com>, sign in through
+    Access, and choose **Install app** or **Add to Home Screen**. Each origin
+    keeps its own library and downloads, so bring your library over with Google
+    Drive sync or **Settings → Data Portability → Export JSON** and **Import
+    JSON**.
+
+To publish changes later, run `npm run deploy` again. The installed app updates
+itself on its next launch.
+
+If the Access session expires while the app is open, the relays return a
+sign-in redirect. The app treats that as a failed source and tries the next
+one; reopen the app and sign in to restore the relay.
 
 ## Android APK
 
