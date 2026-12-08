@@ -5,6 +5,8 @@ import { SKIP_INTERVALS, SPEED_PRESETS } from '../types';
 import type { CellularDownload, SkipInterval } from '../types';
 import { formatSpeed } from '../services/preferences';
 import type { Preferences } from '../services/preferences';
+import DriveCompression from './DriveCompression';
+import type { DriveCompressionProps } from './DriveCompression';
 
 interface Props {
   preferences: Preferences;
@@ -15,6 +17,7 @@ interface Props {
   onExportOPML: () => void;
   opmlStatus: { busy: boolean; message: string; error?: boolean } | null;
   storageError: string | null;
+  driveCompression?: DriveCompressionProps;
   androidFileActions?: {
     linkedFile: boolean;
     reconnectFile: boolean;
@@ -32,7 +35,8 @@ const tabs = [
 type Tab = typeof tabs[number]['id'];
 
 export default function SettingsButton({
-  preferences, onChange, onImportJSON, onExportJSON, onImportOPML, onExportOPML, opmlStatus, storageError, androidFileActions,
+  preferences, onChange, onImportJSON, onExportJSON, onImportOPML, onExportOPML, opmlStatus, storageError,
+  androidFileActions, driveCompression,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const settingsRef = useRef<HTMLButtonElement>(null);
@@ -200,6 +204,7 @@ export default function SettingsButton({
                 </p>
               )}
             </section>
+            {driveCompression && <DriveCompression {...driveCompression} />}
           </div>
           {androidFileActions && (
             <section aria-labelledby="linked-json-heading" className="mt-5 space-y-3 border-t border-slate-700 pt-4">

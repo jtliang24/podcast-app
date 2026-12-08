@@ -5,21 +5,25 @@ import type { SyncNetwork } from '../services/driveSync';
 
 export function syncNetwork(connection: DownloadConnection | null): SyncNetwork {
   if (connection?.transport === 'offline' || (!connection && !navigator.onLine)) return 'offline';
-  if (connection?.transport === 'other' && (isAndroid || connection.id === 'wifi' || connection.id === 'ethernet')) {
+  if (connection?.metered === false) {
     return 'unmetered';
   }
   return 'limited';
 }
 
 function browserConnection() {
-  return (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
+  return (navigator as Navigator & { connection?: EventTarget & { type?: string; saveData?: boolean } }).connection;
 }
 
 function browserStatus(): DownloadConnection {
-  const type = browserConnection()?.type;
+  const connection = browserConnection();
+  const type = connection?.type;
   if (!navigator.onLine || type === 'none') return { transport: 'offline', id: '' };
   if (!type || type === 'unknown') return { transport: 'unknown', id: '' };
-  return { transport: type === 'cellular' ? 'cellular' : 'other', id: type };
+  return {
+    transport: type === 'cellular' ? 'cellular' : 'other', id: type,
+    metered: connection?.saveData === true || (type !== 'wifi' && type !== 'ethernet'),
+  };
 }
 
 export function useDownloadConnection() {
@@ -28,7 +32,8 @@ export function useDownloadConnection() {
   useEffect(() => {
     let active = true;
     const publish = (next: DownloadConnection) => {
-      if (active) setConnection(previous => previous?.transport === next.transport && previous.id === next.id ? previous : next);
+      if (active) setConnection(previous => previous?.transport === next.transport && previous.id === next.id
+        && previous.metered === next.metered ? previous : next);
     };
     if (isAndroid) {
       const listener = AndroidConnectivity.addListener('connectionChange', publish);

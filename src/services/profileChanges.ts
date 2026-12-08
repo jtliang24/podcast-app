@@ -1,6 +1,7 @@
 import type { AppState, Episode, Podcast } from '../types.ts';
 import { normalizeQueue, normalizeState, orderedQueue } from './playbackQueue.ts';
 import type { StateSnapshot } from './playbackQueue.ts';
+import type { CompressionCleanup, CompressionSettings } from './driveArchive.ts';
 
 export const routineUploadInterval = 30_000;
 
@@ -42,6 +43,7 @@ export interface Profile {
   clock: number;
   versions: Record<string, Stamp>;
   applied: Record<string, true>;
+  appliedArchives?: Record<string, true>;
   pending: { batch: Batch; urgent: boolean; fileId?: string; checkpoint?: string; due?: number }[];
   legacyQueue?: Episode[];
   episodes?: Record<string, Episode>;
@@ -53,6 +55,9 @@ export interface Profile {
   lastPull?: number;
   pullLease?: { owner: string; until: number };
   pullRetryAt?: number;
+  compression?: CompressionSettings;
+  compressionCleanup?: CompressionCleanup;
+  compressionLease?: { owner: string; until: number };
 }
 
 export function newProfile(snapshot?: StateSnapshot): Profile {

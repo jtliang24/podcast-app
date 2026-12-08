@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { newProfile, recordEdit, applyBatch, seedProfile } from '../src/services/profileChanges.ts';
 import { DriveSync, resumePoint } from '../src/services/driveSync.ts';
 import { searchStateFile } from '../src/services/driveService.ts';
+import { compressDrive, compressionIntervals, readArchive, retainDriveBatches } from '../src/services/driveArchive.ts';
 import { getPreferences } from '../src/services/preferences.ts';
 import { androidPlaybackOpen } from '../src/services/androidPlaybackState.ts';
 
@@ -94,7 +95,8 @@ function deviceStore(beforeCommit) {
 
 function syncSession(t, store, token, device, renew) {
   const events = {};
-  const listeners = Object.fromEntries(['status', 'expired', 'remote'].map(k => [k, v => { events[k] = v; }]));
+  const listeners = Object.fromEntries(['status', 'expired', 'remote', 'progress', 'compression', 'compressionProgress']
+    .map(k => [k, v => { events[k] = v; }]));
   listeners.state = (state, ready) => {
     events.state = state;
     events.ready = ready;
@@ -840,4 +842,337 @@ test('Wi-Fi receives a cellular pause on its next poll and cellular receives a r
   phone.engine.setEnvironment('limited', true, false);
   await tick();
   assert.equal(phone.events.remote.time, 18);
+});
+
+function archiveFixture(t, batches, hooks = {}) {
+  const files = new Map();
+  const changes = [];
+  const requests = [];
+  let nextId = 0;
+  const add = (batch, omitSize = false) => {
+    const body = Buffer.from(JSON.stringify(batch));
+    const file = { id: batch.id, name: batch.id, appProperties: { profile: 'library' } };
+    if (!omitSize) file.size = String(body.length);
+    files.set(file.id, { file, body });
+    changes.push({ file });
+  };
+  batches.forEach(batch => add(batch, hooks.omitSize));
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const u = new URL(url);
+    const id = u.pathname.split('/').at(-1);
+    const archivesOnly = u.searchParams.get('q')?.includes("value='archive'") ?? false;
+    requests.push({ id, method: options.method ?? 'GET', media: u.searchParams.get('alt') === 'media', archivesOnly });
+    if (id === 'startPageToken') return Response.json({ startPageToken: String(changes.length) });
+    if (id === 'changes') return Response.json({
+      changes: changes.slice(Number(u.searchParams.get('pageToken'))), newStartPageToken: String(changes.length),
+    });
+    if (id === 'generateIds') return Response.json({ ids: [`reserved-${++nextId}`] });
+    if (options.method === 'POST') {
+      const boundary = options.headers['Content-Type'].split('boundary=')[1];
+      const body = typeof options.body === 'string' ? Buffer.from(options.body) : Buffer.from(await options.body.arrayBuffer());
+      const metadataStart = body.indexOf('\r\n\r\n') + 4;
+      const metadataEnd = body.indexOf(`\r\n--${boundary}`, metadataStart);
+      const mediaStart = body.indexOf('\r\n\r\n', metadataEnd) + 4;
+      const mediaEnd = body.indexOf(`\r\n--${boundary}--`, mediaStart);
+      const { id, name, appProperties } = JSON.parse(body.subarray(metadataStart, metadataEnd).toString());
+      const content = body.subarray(mediaStart, mediaEnd);
+      const file = { id, name, appProperties, size: String(content.length) };
+      await hooks.upload?.(file, content);
+      files.set(id, { file, body: content });
+      changes.push({ file });
+      await hooks.afterUpload?.(file, content);
+      return Response.json({ id });
+    }
+    if (options.method === 'DELETE') {
+      if (hooks.keep?.(id)) return new Response(null, { status: 503 });
+      if (!files.delete(id)) return new Response(null, { status: 404 });
+      changes.push({ fileId: id, removed: true });
+      if (hooks.loseDelete?.(id)) throw new Error('Response interrupted');
+      return new Response(null, { status: 204 });
+    }
+    if (options.method === 'PATCH') {
+      if (!files.has(id)) return new Response(null, { status: 404 });
+      const entry = files.get(id);
+      entry.file = { ...entry.file, ...JSON.parse(options.body) };
+      changes.push({ file: entry.file });
+      return Response.json({ id });
+    }
+    if (id === 'files') {
+      const listed = [...files.values()].map(entry => entry.file)
+        .filter(file => file.appProperties?.profile === 'library' && (!archivesOnly || file.appProperties.kind === 'archive'));
+      await hooks.list?.(listed, archivesOnly);
+      return Response.json({ files: listed });
+    }
+    if (id === 'library') return Response.json({});
+    if (!files.has(id)) return new Response(null, { status: 404 });
+    if (u.searchParams.get('alt') === 'media') {
+      await hooks.download?.(id);
+      return files.has(id) ? new Response(files.get(id).body) : new Response(null, { status: 404 });
+    }
+    return Response.json(files.get(id).file);
+  });
+  return { files, changes, add, requests };
+}
+
+function archiveBatches() {
+  const profile = newProfile({});
+  const queued = { ...ep, id: 'queued', audioUrl: 'queued' };
+  recordEdit(profile, state => ({
+    ...state, subscriptions: [show], queue: { primary: [queued], secondary: [] },
+    playbackSpeed: 1.5, playedEpisodes: { finished: true },
+  }), 'phone', true, 1);
+  for (let i = 2; i < 18; i++) recordEdit(profile, position(i + 50), 'phone', true, i);
+  recordEdit(profile, position(12), 'phone', true, 18);
+  return profile.pending.map(entry => entry.batch);
+}
+
+test('archive pruning keeps the rewind, metadata, edits, and ambiguous legacy or equal-stamp batches', () => {
+  const batches = archiveBatches();
+  const tied = { ...batches.at(-1), id: 'tie' };
+  const legacy = {
+    id: 'legacy', time: 3, device: 'legacy',
+    changes: [{ field: 'lastPlayingEpisode', value: ep }, ...batches[2].changes.filter(change => change.field === 'playbackProgress')],
+  };
+  const retained = retainDriveBatches([...batches, tied, legacy, batches[0]]);
+  assert.deepEqual(retained.map(batch => batch.id), [batches[0].id, batches[1].id, batches.at(-1).id, tied.id, legacy.id]);
+  const before = newProfile({});
+  const after = newProfile({});
+  for (const batch of [...batches, tied, legacy]) applyBatch(before, batch);
+  for (const batch of retained) applyBatch(after, batch);
+  assert.deepEqual(after.state, before.state);
+  assert.equal(resumePoint(after.state).time, 12);
+  assert.deepEqual(after.versions, before.versions);
+});
+
+test('archive restores use fewer Drive requests and routine sync preserves pending offline edits', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  t.after(() => delete navigator.onLine);
+  const batches = archiveBatches();
+  const drive = archiveFixture(t, batches);
+  const plain = syncSession(t, deviceStore(), 'valid', 'plain');
+  await plain.engine.restore();
+  await until(() => plain.events.ready);
+  const oldRequests = drive.requests.length;
+  plain.engine.stop();
+
+  const updates = [];
+  const originalBytes = [...drive.files.values()].reduce((sum, file) => sum + file.body.length, 0);
+  const result = await compressDrive('valid', 'library', new Set(), () => true, update => updates.push(update));
+  assert.equal(result.status, 'complete');
+  assert.equal(result.originalBytes, originalBytes);
+  assert.equal(result.savedBytes, originalBytes - result.compressedBytes);
+  assert.equal(drive.files.size, 1);
+  assert.equal(updates.find(update => update.work.label === 'Reading source files').originalBytes, originalBytes);
+  assert.equal(updates.find(update => update.work.label === 'Verifying uploaded archive').compressedBytes, result.compressedBytes);
+
+  const checkpoint = batches.at(-1);
+  const missing = checkpoint.id;
+  const archive = [...drive.files.values()][0];
+  const retained = await readArchive(new Uint8Array(archive.body).buffer);
+  assert.equal(retained.find(batch => batch.id === checkpoint.id).time, checkpoint.time);
+  assert.equal(retained.find(batch => batch.id === checkpoint.id).device, checkpoint.device);
+  const start = drive.requests.length;
+  const compressed = syncSession(t, deviceStore(), 'valid', 'compressed');
+  await compressed.engine.restore();
+  await until(() => compressed.events.ready);
+  assert.ok(drive.requests.length - start < oldRequests);
+  assert.deepEqual(compressed.events.state, plain.events.state);
+  assert.equal(resumePoint(compressed.events.state).time, 12);
+  assert.equal(compressed.events.state.playbackSpeed, 1.5);
+  assert.equal(compressed.events.state.playedEpisodes.finished, true);
+  assert.equal(compressed.events.state.queue.primary.length, 1);
+  assert.deepEqual(compressed.events.state.subscriptions, [show]);
+
+  const warmStore = deviceStore();
+  await warmStore('library', profile => Object.assign(seedProfile(profile, {}), {
+    feed: { token: '0' }, initialPullComplete: true,
+  }));
+  const warm = syncSession(t, warmStore, 'valid', 'warm');
+  warm.engine.setEnvironment('offline', true, false);
+  await warm.engine.restore();
+  assert.equal(await warm.engine.edit(position(4), true), true);
+  warm.engine.setEnvironment('limited', true, false);
+  await until(() => warm.events.status === 'Synced');
+  assert.equal(resumePoint(warm.events.state).time, 4);
+  assert.deepEqual(warm.events.state.subscriptions, [show]);
+  assert.ok(drive.requests.some(request => request.id === missing && request.media));
+  assert.equal((await warmStore('library')).pending.length, 0);
+});
+
+test('restore discovers a replacement when a listed file vanishes before download', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  t.after(() => delete navigator.onLine);
+  const batches = archiveBatches();
+  const archive = Buffer.from(await new Response(new Blob([JSON.stringify({ version: 1, batches: retainDriveBatches(batches) })])
+    .stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const hooks = {
+    list(listed, archivesOnly) {
+      if (archivesOnly || drive.files.has('replacement')) return;
+      drive.files.clear();
+      const file = { id: 'replacement', name: 'replacement.archive.gz', appProperties: { profile: 'library', kind: 'archive' } };
+      drive.files.set(file.id, { file, body: archive });
+      // An archive already in the account can be discovered even if there is no new creation event.
+      assert.ok(listed.length);
+    },
+  };
+  const drive = archiveFixture(t, batches, hooks);
+  const restored = syncSession(t, deviceStore(), 'valid', 'restored');
+  await restored.engine.restore();
+  await until(() => restored.events.ready);
+  assert.equal(resumePoint(restored.events.state).time, 12);
+  assert.equal(drive.requests.filter(request => request.id === 'replacement' && request.media).length, 1);
+});
+
+test('interrupted compression preserves sources, recovers lost responses and reports partial storage savings', async t => {
+  const batches = archiveBatches();
+  const hooks = { omitSize: true, upload: () => { throw new Error('Upload interrupted'); } };
+  const drive = archiveFixture(t, batches, hooks);
+  const run = progress => compressDrive('valid', 'library', new Set(), () => true, progress ?? (() => {}));
+  const originalBytes = [...drive.files.values()].reduce((sum, file) => sum + file.body.length, 0);
+  await assert.rejects(run(), /Upload interrupted/);
+  assert.equal(drive.files.size, batches.length);
+  assert.equal(drive.requests.some(request => request.method === 'DELETE'), false);
+
+  hooks.upload = undefined;
+  hooks.afterUpload = (_file, content) => { content[0] ^= 1; };
+  await assert.rejects(run(), /verification failed/);
+  assert.deepEqual(drive.requests.filter(request => request.method === 'DELETE').map(request => request.id), ['reserved-2']);
+  assert.equal(drive.files.size, batches.length);
+  assert.ok(!drive.requests.some(request => request.method === 'PATCH'));
+
+  hooks.afterUpload = () => {
+    drive.add({ id: 'concurrent', device: 'other', time: 99, changes: [] });
+    throw new Error('Upload response lost');
+  };
+  hooks.keep = id => id !== batches[1].id;
+  hooks.loseDelete = id => id === batches[1].id;
+  const removedBytes = drive.files.get(batches[1].id).body.length;
+  const updates = [];
+  const result = await run(update => updates.push(update));
+  assert.equal(result.status, 'partial');
+  assert.equal(result.originalBytes, originalBytes);
+  assert.equal(result.remainingFiles, batches.length - 1);
+  assert.equal(result.savedBytes, removedBytes - result.compressedBytes);
+  assert.ok(result.savedBytes < 0);
+  assert.equal(updates.find(update => update.work.label === 'Building compressed archive').originalBytes, originalBytes);
+  assert.ok(drive.files.has('concurrent'));
+  assert.ok(!drive.files.has(batches[1].id));
+
+  hooks.afterUpload = hooks.keep = hooks.loseDelete = undefined;
+  const originalWithArchive = [...drive.files.values()].reduce((sum, file) => sum + file.body.length, 0);
+  const retried = await run();
+  assert.equal(retried.status, 'complete');
+  assert.equal(retried.originalBytes, originalWithArchive);
+  assert.equal(retried.savedBytes, originalWithArchive - retried.compressedBytes);
+  assert.equal(drive.files.size, 1);
+  assert.deepEqual(await run(), {
+    status: 'unchanged', originalBytes: retried.compressedBytes, compressedBytes: retried.compressedBytes, savedBytes: 0,
+  });
+});
+
+test('a restarted device resumes cleanup with the verified archive and original size', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  t.after(() => delete navigator.onLine);
+  const batches = archiveBatches();
+  const hooks = { keep: id => id === batches[0].id };
+  const drive = archiveFixture(t, batches, hooks);
+  const store = deviceStore();
+  const phone = syncSession(t, store, 'valid', 'phone');
+  await phone.engine.restore();
+  await until(() => phone.events.ready);
+  phone.engine.compressNow();
+  await until(() => phone.events.compression.result?.status === 'partial');
+  const partial = phone.events.compression.result;
+  assert.equal(partial.remainingFiles, 1);
+  assert.equal((await store('library')).compressionCleanup.remaining.length, 1);
+  phone.engine.stop();
+
+  hooks.keep = undefined;
+  const reopened = syncSession(t, store, 'valid', 'phone');
+  await reopened.engine.restore();
+  assert.deepEqual(reopened.events.compression.result, partial);
+  reopened.engine.compressNow();
+  await until(() => reopened.events.compression.result?.status === 'complete');
+  const complete = reopened.events.compression.result;
+  assert.equal(complete.originalBytes, partial.originalBytes);
+  assert.equal(complete.compressedBytes, partial.compressedBytes);
+  assert.equal(complete.savedBytes, partial.originalBytes - partial.compressedBytes);
+  assert.equal(drive.requests.filter(request => request.method === 'POST').length, 1);
+  assert.equal((await store('library')).compressionCleanup, undefined);
+});
+
+test('a tiny batch stays in place when the archive would grow storage', async t => {
+  const drive = archiveFixture(t, [{ id: 'tiny', device: 'a', time: 1, changes: [] }]);
+  const result = await compressDrive('valid', 'library', new Set(), () => true, () => {});
+  assert.equal(result.status, 'unchanged');
+  assert.equal(result.savedBytes, 0);
+  assert.ok(result.compressedBytes >= result.originalBytes);
+  assert.ok(drive.files.has('tiny'));
+  assert.ok(!drive.requests.some(request => ['POST', 'DELETE'].includes(request.method)));
+});
+
+test('cleanup waits for a verified archive to appear in Drive listings', async t => {
+  const batches = archiveBatches();
+  const hooks = {
+    list(listed, archivesOnly) {
+      if (archivesOnly) listed.length = 0;
+    },
+  };
+  const drive = archiveFixture(t, batches, hooks);
+  let cleanup;
+  const run = () => compressDrive('valid', 'library', new Set(), () => true, () => {}, {
+    cleanup, save: async pending => { cleanup = pending; },
+  });
+  await assert.rejects(run(), /not listed in Drive yet/);
+  assert.ok(cleanup.verified);
+  assert.ok(!drive.requests.some(request => request.method === 'DELETE'));
+
+  hooks.list = undefined;
+  assert.equal((await run()).status, 'complete');
+  assert.equal(drive.requests.filter(request => request.method === 'POST').length, 1);
+  assert.equal(drive.files.size, 1);
+});
+
+test('weekly compression waits for an eligible sync and a manual run restarts the interval', async t => {
+  const tick = useClock(t);
+  const drive = archiveFixture(t, archiveBatches());
+  const store = deviceStore();
+  const { engine, events } = syncSession(t, store, 'valid', 'desktop');
+  engine.setEnvironment('limited', true, false);
+  await engine.restore();
+  await tick();
+  await until(() => events.ready);
+  assert.equal(events.compression.schedule, 'off');
+  await engine.setCompressionSchedule('weekly');
+  const week = compressionIntervals.weekly;
+  const firstDue = Date.now() + week;
+  assert.equal(events.compression.nextAt, firstDue);
+  const listCount = () => drive.requests.filter(request =>
+    request.id === 'files' && request.method === 'GET' && !request.archivesOnly).length;
+  const before = listCount();
+  await tick(week);
+  engine.refresh();
+  await tick();
+  await until(() => events.status === 'Synced');
+  assert.equal(listCount(), before);
+  engine.setEnvironment('unmetered', false, true);
+  await tick();
+  assert.equal(listCount(), before);
+  engine.setEnvironment('unmetered', true, true);
+  await tick();
+  await until(() => events.status === 'Synced');
+  assert.equal(listCount(), before);
+  engine.setEnvironment('unmetered', true, false);
+  await tick(15_000);
+  await until(() => events.compression.result?.finishedAt > firstDue);
+  assert.equal(listCount(), before + 1);
+  assert.equal(events.compression.result.status, 'complete');
+  assert.ok(events.compression.result.savedBytes > 0);
+  assert.equal(events.compression.nextAt, Date.now() + week);
+
+  await tick(1000);
+  engine.compressNow();
+  await tick();
+  await until(() => listCount() === before + 2 && events.compression.nextAt === Date.now() + week);
+  assert.equal((await store('library')).compression.result.savedBytes, 0);
 });

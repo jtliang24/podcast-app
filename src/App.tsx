@@ -30,6 +30,7 @@ import EpisodeDescriptionView from './components/EpisodeDescriptionView';
 import ReportBugButton from './components/ReportBugButton';
 import SettingsButton from './components/SettingsButton';
 import DownloadConfirmation from './components/DownloadConfirmation';
+import SyncProgress from './components/SyncProgress';
 
 const usePlayer = isAndroid ? useAndroidPodcastPlayer : usePodcastPlayer;
 
@@ -64,6 +65,11 @@ function Library({ storage, profile, downloads, connection }: {
     driveFileId,
     driveReady,
     syncStatus,
+    syncProgress,
+    compression,
+    compressionProgress,
+    setCompressionSchedule,
+    compressDriveNow,
     storageError,
     remoteSession,
     sessionUpdated,
@@ -664,8 +670,11 @@ function Library({ storage, profile, downloads, connection }: {
   if (isLoading || (driveLoadingMessage && (setupToken || !storageMode))) {
     return (
       <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4 text-white">
-        <Loader2 className="animate-spin text-blue-500 mb-4" size={48} />
+        {storageMode !== 'google-drive' && <Loader2 className="animate-spin text-blue-500 mb-4" size={48} />}
         <h1 className="text-xl font-bold">{driveLoadingMessage || 'Loading your library...'}</h1>
+        {storageMode === 'google-drive' && (
+          <div className="mt-4 w-full max-w-sm"><SyncProgress progress={syncProgress ?? { label: 'Opening Drive library' }} /></div>
+        )}
       </div>
     );
   }
@@ -704,9 +713,9 @@ function Library({ storage, profile, downloads, connection }: {
       : 'The initial sync is paused. Retry to continue.');
     return (
       <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center gap-4 p-4 text-center text-white">
-        {syncing && <Loader2 aria-hidden="true" className="animate-spin text-blue-500" size={48} />}
         <h1 className="text-xl font-bold">Syncing your library</h1>
         <p role="status" className="max-w-sm text-slate-300">{message}</p>
+        {syncing && <div className="w-full max-w-sm"><SyncProgress progress={syncProgress ?? { label: 'Preparing Drive sync' }} /></div>}
         {!offline && !syncing && (
           <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold" onClick={driveReconnect ? () => loginWithGoogle() : refreshDrive}>
             {driveReconnect ? 'Reconnect Google Drive' : 'Retry sync'}
@@ -743,6 +752,10 @@ function Library({ storage, profile, downloads, connection }: {
     );
   }
 
+  const driveWork = compressionProgress?.work ?? syncProgress;
+  const driveIndicator = driveWork && storageMode === 'google-drive' && (
+    <div className="flex justify-end px-6 pt-2"><div className="w-full max-w-sm"><SyncProgress progress={driveWork} /></div></div>
+  );
   return (
     <div className="min-h-screen bg-slate-950 text-white flex select-none font-sans overflow-hidden">
       <div className={queueOpen ? 'hidden' : showLibrary ? 'fixed inset-x-0 top-12 bottom-32 z-40 overflow-auto bg-slate-900 md:static md:block' : 'hidden md:block'}>
@@ -771,6 +784,10 @@ function Library({ storage, profile, downloads, connection }: {
             onExportOPML={handleExportOPML}
             opmlStatus={opmlStatus}
             storageError={storageError}
+            driveCompression={storageMode === 'google-drive' ? {
+              settings: compression, progress: compressionProgress, onSchedule: setCompressionSchedule,
+              onCompress: compressDriveNow, canRun: !driveReconnect && syncNetwork(connection) !== 'offline',
+            } : undefined}
             androidFileActions={storageMode === 'android' ? { linkedFile, reconnectFile, choosingFile, linkAndroidFile } : undefined}
           />
           <ReportBugButton />
@@ -791,6 +808,7 @@ function Library({ storage, profile, downloads, connection }: {
           )}
           {storageError && <span role="alert" className="text-red-300">{storageError}</span>}
         </div>
+        {driveIndicator}
         {downloadError && (
           <div className="fixed inset-x-4 bottom-44 z-[60] mx-auto flex max-w-md items-center gap-3 rounded-xl border border-red-400/40 bg-slate-900 px-4 py-2 text-sm text-red-300 shadow-xl md:bottom-32">
             <p role="alert" className="flex-1">{downloadError}</p>
@@ -914,6 +932,7 @@ function Library({ storage, profile, downloads, connection }: {
 
       {queueOpen && (
         <main className="min-w-0 flex-1 px-4 pt-6 pb-48 md:px-8 md:pb-36">
+          {driveIndicator}
           <QueueView
             queue={waiting}
             currentEpisode={currentEpisode ?? state.lastPlayingEpisode ?? null}

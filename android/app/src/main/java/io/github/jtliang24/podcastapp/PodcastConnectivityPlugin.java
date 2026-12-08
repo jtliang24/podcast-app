@@ -90,6 +90,7 @@ public class PodcastConnectivityPlugin extends Plugin {
         } else if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
             transport = "cellular";
         }
-        return new JSObject().put("transport", transport).put("id", Long.toString(network.getNetworkHandle()));
+        return new JSObject().put("transport", transport).put("id", Long.toString(network.getNetworkHandle()))
+                .put("metered", !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
     }
 }

@@ -82,6 +82,7 @@ interface PlaybackCommand {
 export interface DownloadConnection {
   transport: 'offline' | 'unknown' | 'cellular' | 'other';
   id: string;
+  metered?: boolean;
 }
 
 interface LocalState {
