@@ -44,7 +44,8 @@ public class PodcastDrivePlugin extends Plugin {
         AuthorizationRequest.Builder request = AuthorizationRequest.builder()
             .setRequestedScopes(Collections.singletonList(new Scope(Scopes.DRIVE_APPFOLDER)));
         if (selectAccount) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT);
-        client.authorize(request.build()).addOnSuccessListener(activity, result -> {
+        // A silent task can finish after the Activity moves to the background. Keep its bridge callback registered.
+        client.authorize(request.build()).addOnSuccessListener(result -> {
             if (!result.hasResolution()) {
                 resolveToken(call, result);
             } else if (!interactive) {
@@ -65,9 +66,13 @@ public class PodcastDrivePlugin extends Plugin {
             })) {
                 call.reject("Could not open the Google account chooser. Close any open chooser and try again.");
             }
-        }).addOnFailureListener(activity, error -> {
+        }).addOnCanceledListener(() -> call.resolve()).addOnFailureListener(error -> {
             if (selectAccount && error instanceof UnsupportedApiCallException) {
                 requestAuthorization(activity, client, call, interactive, false);
+            } else if (!interactive && error instanceof ApiException apiError
+                && (apiError.getStatusCode() == CommonStatusCodes.SIGN_IN_REQUIRED
+                    || apiError.getStatusCode() == CommonStatusCodes.INVALID_ACCOUNT)) {
+                call.resolve();
             } else {
                 rejectAuthorization(call, error);
             }

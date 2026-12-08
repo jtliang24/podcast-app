@@ -8,12 +8,19 @@ const requestTimeout = 15_000;
 export class DriveError extends Error {
   status: number;
   retryAt: number;
+  reason?: string;
 
-  constructor(status: number, retryAt = 0) {
+  constructor(status: number, retryAt = 0, reason?: string) {
     super(`Drive request failed (HTTP ${status})`);
     this.status = status;
     this.retryAt = retryAt;
+    this.reason = reason;
   }
+}
+
+export function isDriveFileUnavailable(error: unknown) {
+  return error instanceof DriveError && (error.status === 404 || (error.status === 403
+    && ['appNotAuthorizedToFile', 'insufficientFilePermissions', 'insufficientPermissions'].includes(error.reason ?? '')));
 }
 
 async function driveFetch(accessToken: string, url: string, options: RequestInit = {}) {
@@ -27,7 +34,8 @@ async function driveFetch(accessToken: string, url: string, options: RequestInit
     if (!response.ok) {
       const retry = response.headers.get('Retry-After');
       const retryAt = retry && /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry ?? '');
-      throw new DriveError(response.status, retryAt || 0);
+      const details = response.status === 403 ? await response.json().catch(() => null) : null;
+      throw new DriveError(response.status, retryAt || 0, details?.error?.errors?.[0]?.reason);
     }
     return await response.text();
   } finally {

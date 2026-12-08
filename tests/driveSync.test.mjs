@@ -92,7 +92,7 @@ function deviceStore(beforeCommit) {
   };
 }
 
-function syncSession(t, store, token, device) {
+function syncSession(t, store, token, device, renew) {
   const events = {};
   const listeners = Object.fromEntries(['status', 'expired', 'remote'].map(k => [k, v => { events[k] = v; }]));
   listeners.state = (state, ready) => {
@@ -100,6 +100,7 @@ function syncSession(t, store, token, device) {
     events.ready = ready;
     if (ready) events.firstReadyState ??= state;
   };
+  listeners.renew = renew;
   const engine = new DriveSync('library', token, device, listeners, store);
   t.after(() => engine.stop());
   return { engine, events };
@@ -253,6 +254,109 @@ test('a warm pull preserves edits during pagination and publishes only the final
   await until(() => events.remote?.time === 45 && events.status === 'Synced');
   assert.deepEqual(events.state.queue, queue);
   assert.equal((await store('library')).feed.token, 'terminal');
+});
+
+test('Android renews once after expiry and resumes the same cursor and reserved upload', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  t.after(() => delete navigator.onLine);
+  const store = deviceStore();
+  await store('library', p => Object.assign(seedProfile(p, {}), {
+    feed: { token: 'cached' }, lastPull: 0, fileIds: ['reserved'],
+  }));
+  const renewalStarted = Promise.withResolvers();
+  const renewal = Promise.withResolvers();
+  t.after(() => renewal.resolve());
+  const renewals = [];
+  const uploads = [];
+  const checked = [];
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith('/changes')) {
+      assert.equal(u.searchParams.get('pageToken'), 'cached');
+      if (options.headers.Authorization === 'Bearer expired') return new Response(null, { status: 401 });
+      return Response.json({ changes: [], newStartPageToken: 'current' });
+    }
+    assert.equal(options.headers.Authorization, 'Bearer renewed');
+    if (options.method === 'POST') {
+      uploads.push(JSON.parse(options.body.split('\r\n')[3]));
+      return Response.json({ id: 'reserved' });
+    }
+    checked.push(u.searchParams.get('q'));
+    return Response.json({ files: [{ id: 'other' }, { id: 'library' }] });
+  });
+  const { engine, events } = syncSession(t, store, 'expired', 'phone', rejected => {
+    renewals.push(rejected);
+    renewalStarted.resolve();
+    return renewal.promise;
+  });
+  await engine.restore();
+  await engine.edit(position(60), true);
+  assert.equal(events.ready, true);
+  assert.equal(events.status, 'Saved on this device');
+  engine.setEnvironment('limited', true, false);
+  await renewalStarted.promise;
+  assert.equal(events.status, 'Syncing');
+  engine.refresh();
+  engine.refresh();
+  assert.equal(await engine.edit(position(65), false, true), true);
+  renewal.resolve('renewed');
+  await until(() => uploads.length === 1 && events.status === 'Saved on this device');
+  assert.deepEqual(renewals, ['expired']);
+  assert.equal(checked.length, 1);
+  assert.equal(uploads[0].id, 'reserved');
+  assert.equal((await store('library')).feed.token, 'current');
+  assert.equal(resumePoint(events.state).time, 65);
+});
+
+for (const scenario of [
+  { name: 'needs user consent', candidate: undefined, expected: 'Reconnect Google Drive' },
+  { name: 'has no access to the linked library', candidate: 'new', files: [{ id: 'other' }], expected: 'Drive library unavailable' },
+  { name: 'is rejected again after renewal', candidate: 'new', files: [{ id: 'library' }], expected: 'Reconnect Google Drive' },
+]) {
+  test(`Android stops silent recovery when a renewed credential ${scenario.name}`, async t => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    t.after(() => delete navigator.onLine);
+    const store = deviceStore();
+    await store('library', p => Object.assign(seedProfile(p, position(25)(p.state)), {
+      feed: { token: 'cached' }, lastPull: 0,
+    }));
+    t.mock.method(globalThis, 'fetch', url => new URL(url).pathname.endsWith('/changes')
+      ? new Response(null, { status: 401 })
+      : Response.json({ files: scenario.files }));
+    const renew = t.mock.fn(async () => scenario.candidate);
+    const { engine, events } = syncSession(t, store, 'expired', 'phone', renew);
+    await engine.restore();
+    await until(() => events.status === scenario.expected);
+    engine.refresh();
+    await delay(20);
+    assert.equal(renew.mock.callCount(), 1);
+    assert.equal(events.ready, true);
+    assert.equal(resumePoint(events.state).time, 25);
+  });
+}
+
+test('offline startup waits for foreground connectivity and retries transient Android authorization failures', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  t.after(() => delete navigator.onLine);
+  const store = deviceStore();
+  await store('library', p => Object.assign(seedProfile(p, {}), { feed: { token: 'cached' }, lastPull: 0 }));
+  t.mock.method(globalThis, 'fetch', url => new URL(url).pathname.endsWith('/changes')
+    ? Response.json({ changes: [], newStartPageToken: 'current' })
+    : Response.json({ files: [{ id: 'library' }] }));
+  let attempts = 0;
+  const { engine, events } = syncSession(t, store, null, 'phone', async rejected => {
+    assert.equal(rejected, null);
+    if (++attempts === 1) throw new Error('Connection timed out');
+    return 'valid';
+  });
+  await engine.restore();
+  engine.setEnvironment('limited', false, false);
+  assert.equal(events.ready, true);
+  assert.equal(events.status, 'Saved on this device');
+  assert.equal(attempts, 0);
+  engine.setEnvironment('limited', true, false);
+  await until(() => attempts === 1 && events.status === 'Saved on this device');
+  await until(() => attempts === 2 && events.status === 'Synced', 600);
 });
 
 test('an initialized legacy cache supports offline edits, restart and reconnect reconciliation', async t => {

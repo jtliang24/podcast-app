@@ -677,13 +677,15 @@ function Library({ storage, profile, downloads, connection }: {
     );
   }
 
+  const driveUnavailable = syncStatus === 'Drive library unavailable';
+  const driveReconnect = syncStatus === 'Reconnect Google Drive' || driveUnavailable;
   if (storageMode === 'google-drive' && !driveReady) {
     const offline = syncNetwork(connection) === 'offline';
-    const reconnect = syncStatus === 'Reconnect Google Drive';
     const syncing = !offline && (syncStatus === 'Syncing' || !!driveLoadingMessage);
     const message = driveLoadingMessage || storageError || (offline
       ? 'Connect to the internet to finish syncing your library.'
-      : reconnect ? 'Reconnect Google Drive to finish syncing your library.'
+      : driveUnavailable ? 'The linked library is unavailable in this Google Drive account.'
+      : driveReconnect ? 'Reconnect Google Drive to finish syncing your library.'
       : syncing ? 'Restoring your library and playback from Google Drive.'
       : 'The initial sync is paused. Retry to continue.');
     return (
@@ -692,8 +694,8 @@ function Library({ storage, profile, downloads, connection }: {
         <h1 className="text-xl font-bold">Syncing your library</h1>
         <p role="status" className="max-w-sm text-slate-300">{message}</p>
         {!offline && !syncing && (
-          <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold" onClick={reconnect ? () => loginWithGoogle() : refreshDrive}>
-            {reconnect ? 'Reconnect Google Drive' : 'Retry sync'}
+          <button className="rounded-lg bg-blue-600 px-4 py-2 font-semibold" onClick={driveReconnect ? () => loginWithGoogle() : refreshDrive}>
+            {driveReconnect ? 'Reconnect Google Drive' : 'Retry sync'}
           </button>
         )}
       </div>
@@ -759,8 +761,13 @@ function Library({ storage, profile, downloads, connection }: {
           <ReportBugButton />
           {storageMode !== 'google-drive' ? (
             <button className="text-blue-300" disabled={!!driveLoadingMessage} onClick={() => loginWithGoogle()}>{driveLoadingMessage || 'Connect Google Drive'}</button>
-          ) : syncStatus === 'Reconnect Google Drive' ? (
-            <button className="text-blue-300" onClick={() => loginWithGoogle()}>Reconnect Google Drive</button>
+          ) : driveReconnect ? (
+            <>
+              {driveUnavailable && <span role="status" className="text-amber-300">{syncStatus}</span>}
+              <button className="text-blue-300" disabled={!!driveLoadingMessage} onClick={() => loginWithGoogle()}>
+                {driveLoadingMessage || 'Reconnect Google Drive'}
+              </button>
+            </>
           ) : (
             <>
               <span role="status" className="text-slate-400">{syncStatus}</span>

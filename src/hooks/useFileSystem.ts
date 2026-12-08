@@ -9,7 +9,6 @@ import { accessProfile } from '../services/profileStore';
 import { seedProfile } from '../services/profileChanges';
 import type { StateUpdate } from '../services/profileChanges';
 import { AndroidDrive, AndroidFiles, isAndroid } from '../services/android';
-import { searchStateFile } from '../services/driveService';
 
 type StorageMode = 'file-system-access' | 'opfs' | 'google-drive' | 'android';
 
@@ -84,7 +83,6 @@ export function useFileSystem(network: SyncNetwork) {
   const [isLoading, setIsLoading] = useState(true);
   const [storageMode, setStorageMode] = useState<StorageMode | null>(() => localStorage.getItem('storageMode') as StorageMode | null);
   const [driveFileId, setDriveFileId] = useState(() => localStorage.getItem('driveFileId'));
-  const [driveToken, setDriveToken] = useState(() => isAndroid ? null : localStorage.getItem('driveAccessToken'));
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('Saved on this device');
   const [remoteSession, setRemoteSession] = useState<ResumePoint | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
@@ -93,6 +91,7 @@ export function useFileSystem(network: SyncNetwork) {
   const [reconnectFile, setReconnectFile] = useState(false);
   const [choosingFile, setChoosingFile] = useState(false);
   const sync = useRef<DriveSync | null>(null);
+  const connectingToken = useRef<string | null>(null);
   const syncEnvironment = useRef({ network, playing: false });
   const updateSyncEnvironment = useCallback(() => {
     const { network, playing } = syncEnvironment.current;
@@ -129,22 +128,10 @@ export function useFileSystem(network: SyncNetwork) {
     if (!isAndroid) localStorage.setItem('driveAccessToken', token);
     localStorage.setItem('storageMode', 'google-drive');
     setDriveFileId(id);
-    setDriveToken(token);
+    if (storageMode === 'google-drive' && driveFileId === id && sync.current) sync.current.setToken(token);
+    else connectingToken.current = token;
     setStorageMode('google-drive');
-    if (driveToken === token) sync.current?.refresh();
   };
-
-  useEffect(() => {
-    const id = localStorage.getItem('driveFileId');
-    if (!isAndroid || !id || localStorage.getItem('storageMode') !== 'google-drive') return;
-    let cancelled = false;
-    void AndroidDrive.authorize({ interactive: false }).then(async ({ token }) => {
-      if (token && !cancelled && await searchStateFile(token, id) && !cancelled) {
-        setDriveToken(current => current ?? token);
-      }
-    }).catch(() => { /* The cached library is available while authorization is offline. */ });
-    return () => { cancelled = true; };
-  }, []);
 
   const refreshDrive = useCallback(() => sync.current?.refresh(), []);
   useEffect(() => {
@@ -154,7 +141,9 @@ export function useFileSystem(network: SyncNetwork) {
       device = crypto.randomUUID();
       localStorage.setItem('driveDeviceId', device);
     }
-    const engine = new DriveSync(driveFileId, driveToken, device, {
+    const token = connectingToken.current ?? (isAndroid ? null : localStorage.getItem('driveAccessToken'));
+    connectingToken.current = null;
+    const engine = new DriveSync(driveFileId, token, device, {
       state: (state, ready, sessionUpdated) => {
         publish(state, ready ? driveFileId : null, sessionUpdated);
         setStorageError(current => current === driveCacheError ? null : current);
@@ -162,9 +151,11 @@ export function useFileSystem(network: SyncNetwork) {
       remote: setRemoteSession, status: setSyncStatus,
       expired: () => {
         localStorage.removeItem('driveAccessToken');
-        if (isAndroid && driveToken) void AndroidDrive.clearToken({ token: driveToken }).catch(() => {});
-        setDriveToken(null);
       },
+      renew: isAndroid ? async rejectedToken => {
+        if (rejectedToken) await AndroidDrive.clearToken({ token: rejectedToken });
+        return (await AndroidDrive.authorize({ interactive: false })).token;
+      } : undefined,
     });
     sync.current = engine;
     updateSyncEnvironment();
@@ -179,7 +170,7 @@ export function useFileSystem(network: SyncNetwork) {
       window.removeEventListener('focus', foreground);
       document.removeEventListener('visibilitychange', updateSyncEnvironment);
     };
-  }, [storageMode, driveFileId, driveToken, publish, updateSyncEnvironment]);
+  }, [storageMode, driveFileId, publish, updateSyncEnvironment]);
 
   // Check support on mount
   const isFileSystemAccessSupported = !isAndroid && 'showOpenFilePicker' in window;

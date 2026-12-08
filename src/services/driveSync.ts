@@ -2,14 +2,15 @@ import type { AppState, Episode } from '../types.ts';
 import { accessProfile } from './profileStore.ts';
 import { applyBatch, coalescePlaybackCheckpoints, recordEdit, seedProfile, versionTime } from './profileChanges.ts';
 import type { Batch, Profile, StateUpdate } from './profileChanges.ts';
-import { downloadStateFile, DriveError, getStartPageToken, listBatchPage, listChangePage, reserveFileIds, uploadBatch } from './driveService.ts';
+import { downloadStateFile, DriveError, getStartPageToken, isDriveFileUnavailable, listBatchPage, listChangePage, reserveFileIds, searchStateFile, uploadBatch } from './driveService.ts';
 
 const pollInterval = 15_000;
 const pullLeaseDuration = 120_000;
 const eventOverlap = 500;
 
 export type SyncNetwork = 'offline' | 'unmetered' | 'limited';
-export type SyncStatus = 'Saved on this device' | 'Syncing' | 'Synced' | 'Reconnect Google Drive';
+type DriveBlock = 'Reconnect Google Drive' | 'Drive library unavailable';
+export type SyncStatus = 'Saved on this device' | 'Syncing' | 'Synced' | DriveBlock;
 export interface ResumePoint { episode: Episode; time: number }
 
 export function resumePoint(state: AppState): ResumePoint | null {
@@ -22,6 +23,7 @@ interface Events {
   status: (status: SyncStatus) => void;
   remote: (point: ResumePoint | null) => void;
   expired: () => void;
+  renew?: (rejectedToken: string | null) => Promise<string | undefined>;
 }
 
 type Pull = 'event' | 'periodic';
@@ -40,6 +42,10 @@ function samePoint(a: ResumePoint | null, b: ResumePoint | null) {
 export class DriveSync {
   private id: string;
   private token: string | null;
+  private rejectedToken: string | null = null;
+  private renewedAfterExpiry = false;
+  private blocked?: DriveBlock;
+  private credentials = 0;
   private device: string;
   private events: Events;
   private store: typeof accessProfile;
@@ -68,6 +74,7 @@ export class DriveSync {
     this.device = device;
     this.events = events;
     this.store = store;
+    if (!token && !events.renew) this.blocked = 'Reconnect Google Drive';
     if (typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined') {
       this.channel = new BroadcastChannel(`podcast-drive:${id}`);
       this.channel.onmessage = () => {
@@ -118,7 +125,7 @@ export class DriveSync {
     if (!this.online) {
       clearTimeout(this.timer);
       this.wakeAt = Infinity;
-      this.events.status(this.token ? 'Saved on this device' : 'Reconnect Google Drive');
+      this.events.status(this.blocked ?? 'Saved on this device');
       return;
     }
     if (reconnect || (visible && (foreground || unmetered))) {
@@ -136,6 +143,22 @@ export class DriveSync {
     this.schedule();
   }
 
+  setToken(token: string) {
+    this.credentials++;
+    this.token = token;
+    this.rejectedToken = null;
+    this.renewedAfterExpiry = false;
+    this.blocked = undefined;
+    this.retryAt = 0;
+    this.retryDelay = 2000;
+    clearTimeout(this.timer);
+    this.wakeAt = Infinity;
+    // Queue a pull even if the previous credentials still have one in flight.
+    this.pull = 'event';
+    this.armPoll();
+    this.schedule();
+  }
+
   stop() {
     this.stopped = true;
     clearTimeout(this.timer);
@@ -148,7 +171,7 @@ export class DriveSync {
   }
 
   private get canPoll() {
-    return this.online && !!this.token && this.visible && !this.playing && this.network === 'unmetered';
+    return this.online && !this.blocked && !!this.token && this.visible && !this.playing && this.network === 'unmetered';
   }
 
   private armPoll(at = Date.now() + pollInterval) {
@@ -165,8 +188,8 @@ export class DriveSync {
   }
 
   private schedule(at = Date.now()) {
-    if (!this.online || !this.token) {
-      if (!this.stopped) this.events.status(this.token ? 'Saved on this device' : 'Reconnect Google Drive');
+    if (!this.online || this.blocked || (!this.token && !this.visible)) {
+      if (!this.stopped) this.events.status(this.blocked ?? 'Saved on this device');
       return;
     }
     if (this.running) {
@@ -202,14 +225,38 @@ export class DriveSync {
   }
 
   private async run() {
-    const token = this.token;
-    if (!token || !this.online) return;
+    if (!this.online || this.blocked || (!this.token && !this.visible)) return;
+    const credentials = this.credentials;
+    let token = this.token;
     this.running = true;
     this.workRequested = false;
     let nextWake = Infinity;
     try {
+      if (!token) {
+        this.events.status('Syncing');
+        const candidate = await this.events.renew?.(this.rejectedToken);
+        if (this.stopped || credentials !== this.credentials) return;
+        if (!candidate || candidate === this.rejectedToken) {
+          this.blocked = 'Reconnect Google Drive';
+          this.events.status(this.blocked);
+          return;
+        }
+        const file = await searchStateFile(candidate, this.id).catch(error => {
+          if (isDriveFileUnavailable(error)) return null;
+          throw error;
+        });
+        if (this.stopped || credentials !== this.credentials) return;
+        if (!file) {
+          this.blocked = 'Drive library unavailable';
+          this.events.status(this.blocked);
+          return;
+        }
+        this.renewedAfterExpiry = this.rejectedToken !== null;
+        this.token = token = candidate;
+        this.armPoll();
+      }
       let profile = await this.store(this.id);
-      while (this.online) {
+      while (this.online && credentials === this.credentials) {
         const pull = this.pull;
         this.pull = undefined;
         if (pull || !isDriveReady(profile)) {
@@ -250,16 +297,28 @@ export class DriveSync {
         }
       }
       if (!profile.pending.some(entry => entry.due !== undefined)) this.catchUp = false;
+      if (credentials !== this.credentials) return;
       if (this.online && isDriveReady(profile)) this.events.status(profile.pending.length ? 'Saved on this device' : 'Synced');
+      this.renewedAfterExpiry = false;
       this.retryAt = 0;
       this.retryDelay = 2000;
     } catch (error) {
-      if (this.stopped) return;
-      if (error instanceof DriveError && (error.status === 401 || error.status === 404)) {
+      if (this.stopped || credentials !== this.credentials) return;
+      if (error instanceof DriveLibraryUnavailable) {
+        this.blocked = 'Drive library unavailable';
+        this.events.status(this.blocked);
+        clearTimeout(this.pollTimer);
+      } else if (error instanceof DriveError && error.status === 401) {
         this.token = null;
+        this.rejectedToken = token;
         clearTimeout(this.pollTimer);
         this.events.expired();
-        this.events.status('Reconnect Google Drive');
+        if (token && this.events.renew && !this.renewedAfterExpiry) {
+          nextWake = Date.now();
+        } else {
+          this.blocked = 'Reconnect Google Drive';
+          this.events.status(this.blocked);
+        }
       } else {
         this.events.status('Saved on this device');
         this.retryAt = this.backoff(error);
@@ -269,7 +328,7 @@ export class DriveSync {
     } finally {
       this.running = false;
       if (this.workRequested || (nextWake === Infinity && this.pull)) nextWake = Date.now();
-      if (nextWake !== Infinity && this.token && this.online) this.schedule(nextWake);
+      if (nextWake !== Infinity && this.online && !this.blocked) this.schedule(nextWake);
     }
   }
 
@@ -340,7 +399,10 @@ export class DriveSync {
         profile = await this.store(this.id, p => { p.feed = { token: start, scanPage: '' }; });
       }
       if (!profile.seeded && this.online) {
-        const snapshot = JSON.parse(await downloadStateFile(token, this.id));
+        const snapshot = JSON.parse(await downloadStateFile(token, this.id).catch(error => {
+          if (isDriveFileUnavailable(error)) throw new DriveLibraryUnavailable();
+          throw error;
+        }));
         profile = await this.store(this.id, p => seedProfile(p, snapshot));
         this.publish(profile);
       }
@@ -399,7 +461,7 @@ export class DriveSync {
         if (!page.more || profile.pullLease?.owner !== this.owner) break;
       }
     } catch (error) {
-      if (!(error instanceof DriveError && (error.status === 401 || error.status === 404))) {
+      if (!(error instanceof DriveLibraryUnavailable) && !(error instanceof DriveError && error.status === 401)) {
         retryAt = this.backoff(error);
       }
       throw error;
@@ -413,3 +475,5 @@ export class DriveSync {
     return 0;
   }
 }
+
+class DriveLibraryUnavailable extends Error {}
