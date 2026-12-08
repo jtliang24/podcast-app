@@ -1,6 +1,8 @@
 import type { AppState, Episode } from '../types.ts';
 import type { AndroidPlaybackState, AndroidSleepState, AndroidTrack } from './android.ts';
 import { resumePoint } from './driveSync.ts';
+import { versionTime } from './profileChanges.ts';
+import type { Profile } from './profileChanges.ts';
 import { getPreferences, speedFor } from './preferences.ts';
 import { recordPodcastPlay } from './subscriptionSort.ts';
 import { orderedQueue, queueEpisode, removeQueuedEpisode } from './playbackQueue.ts';
@@ -22,13 +24,13 @@ export function androidPlaybackQueue(state: AppState) {
   return orderedQueue(state.queue).map(episode => androidPlaybackTrack(state, episode));
 }
 
-export function androidPlaybackOpen(state: AppState) {
+export function androidPlaybackOpen(state: AppState, sessionUpdated?: number) {
   const point = resumePoint(state);
   const { skipBackwardSeconds, skipForwardSeconds, autoRemoveFinishedDownloads } = getPreferences(state);
   return {
     action: 'open' as const,
     track: point ? androidPlaybackTrack(state, point.episode, point.time) : undefined,
-    updated: point ? state.playbackProgress[point.episode.audioUrl]?.lastUpdated : undefined,
+    updated: Math.max(sessionUpdated ?? 0, point ? state.playbackProgress[point.episode.audioUrl]?.lastUpdated ?? 0 : 0) || undefined,
     queue: androidPlaybackQueue(state),
     skipBackwardSeconds,
     skipForwardSeconds,
@@ -60,26 +62,37 @@ export function androidSleepTimer(sleep: AndroidSleepState | undefined, previous
   }
 }
 
-export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackState): AppState {
+function playbackSessionTime(playback: AndroidPlaybackState) {
+  const audioUrl = playback.episode?.audioUrl;
+  return Math.max(0, ...playback.changes
+    .filter(change => audioUrl ? change.episode.audioUrl === audioUrl && !change.finished && !change.demoted : change.finished)
+    .map(change => change.updated));
+}
+
+export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackState, versions?: Profile['versions']): AppState {
   if (!playback.changes.length) return state;
   const playbackProgress = { ...state.playbackProgress };
   const playedEpisodes = { ...state.playedEpisodes };
   let podcastLastPlayed = state.podcastLastPlayed;
   let queue = state.queue;
-  let latest = 0;
+  const queueUpdated = versionTime(versions, 'queue') ?? 0;
+  const sessionUpdated = versionTime(versions, 'lastPlayingEpisode') ?? 0;
 
   for (const change of playback.changes) {
     const { audioUrl, id } = change.episode;
     const lastPlayed = change.lastPlayed ?? (change.finished ? change.updated : 0);
     if (change.episode.podcastId) podcastLastPlayed = recordPodcastPlay(podcastLastPlayed, change.episode.podcastId, lastPlayed);
-    latest = Math.max(latest, change.updated);
-    if (change.finished) playedEpisodes[id] = true;
+    if (change.finished && change.updated > (versionTime(versions, 'playedEpisodes', id) ?? 0)) playedEpisodes[id] = true;
     const previous = playbackProgress[audioUrl];
+    const progressUpdated = versionTime(versions, 'playbackProgress', audioUrl) ?? 0;
+    if (change.updated <= Math.max(progressUpdated, state.lastPlayingEpisode?.audioUrl === audioUrl ? sessionUpdated : 0)) continue;
     if (previous?.lastUpdated > change.updated) continue;
-    if (change.finished || (change.selected && previous?.lastUpdated !== change.updated)) {
-      queue = removeQueuedEpisode(queue, id);
-    } else if (change.demoted && previous?.lastUpdated !== change.updated) {
-      queue = queueEpisode(queue, change.episode, 'play-next');
+    if (change.updated > queueUpdated) {
+      if (change.finished || (change.selected && previous?.lastUpdated !== change.updated)) {
+        queue = removeQueuedEpisode(queue, id);
+      } else if (change.demoted && previous?.lastUpdated !== change.updated) {
+        queue = queueEpisode(queue, change.episode, 'play-next');
+      }
     }
     if (change.finished) {
       delete playbackProgress[audioUrl];
@@ -95,8 +108,11 @@ export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackS
   }
 
   const existing = state.lastPlayingEpisode;
-  const keepExisting = existing && state.playbackProgress[existing.audioUrl]?.lastUpdated > latest;
-  const episode = keepExisting ? existing : playback.episode;
-  if (episode) queue = removeQueuedEpisode(queue, episode.id);
+  const sessionTime = playbackSessionTime(playback);
+  const incomingProgress = playback.episode ? versionTime(versions, 'playbackProgress', playback.episode.audioUrl) ?? 0 : 0;
+  const existingProgress = existing ? state.playbackProgress[existing.audioUrl]?.lastUpdated ?? 0 : 0;
+  const useNativeSession = sessionTime > Math.max(sessionUpdated, incomingProgress) && sessionTime >= existingProgress;
+  const episode = useNativeSession ? playback.episode : existing;
+  if (useNativeSession && episode && sessionTime > queueUpdated) queue = removeQueuedEpisode(queue, episode.id);
   return { ...state, playbackProgress, playedEpisodes, podcastLastPlayed, queue, lastPlayingEpisode: episode };
 }

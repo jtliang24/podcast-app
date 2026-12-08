@@ -496,15 +496,22 @@ public class PlaybackService extends MediaSessionService {
                 revision = Math.max(revision, change.getLong("revision"));
             }
             Track nativeTrack = Track.from(saved.optJSONObject("track"));
-            if (restore == null || latestUpdate() >= options.optLong("updated")) restore = nativeTrack;
+            if (!options.has("updated") || sessionUpdate(nativeTrack) > options.optLong("updated")) restore = nativeTrack;
         }
         setQueue(options.optJSONArray("queue"));
         select(restore, false);
     }
 
-    private long latestUpdate() {
+    private long sessionUpdate(@Nullable Track track) {
         long latest = 0;
-        for (JSONObject change : pending.values()) latest = Math.max(latest, change.optLong("updated"));
+        for (JSONObject change : pending.values()) {
+            boolean finished = change.optBoolean("finished");
+            JSONObject episode = change.optJSONObject("episode");
+            if (track == null ? finished : !finished && !change.optBoolean("demoted") && episode != null
+                && track.episode.optString("audioUrl").equals(episode.optString("audioUrl"))) {
+                latest = Math.max(latest, change.optLong("updated"));
+            }
+        }
         return latest;
     }
 

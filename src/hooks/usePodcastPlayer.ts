@@ -18,10 +18,11 @@ export interface UsePodcastPlayerProps {
   autoRemoveFinishedDownloads: boolean;
   finishDownload: (id: string) => void;
   refreshDownloads: () => Promise<void>;
-  updateState: (update: StateUpdate, urgent?: boolean, routine?: boolean) => Promise<boolean>;
+  updateState: (update: StateUpdate, urgent?: boolean, routine?: boolean, observedAt?: number) => Promise<boolean>;
   downloadedEpisodes: Episode[];
   downloadsReady: boolean;
   remoteSession: ResumePoint | null;
+  sessionUpdated?: number;
 }
 
 export function formatTime(time: number) {

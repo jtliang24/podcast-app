@@ -76,7 +76,9 @@ const saveState = async (handle: FileSystemFileHandle, newState: AppState) => {
 
 export function useFileSystem(network: SyncNetwork) {
   const [fileHandle, setFileHandle] = useState<FileSystemFileHandle | null>(null);
-  const [{ state, readyDriveId }, setLibrary] = useState<{ state: AppState; readyDriveId: string | null }>({
+  const [{ state, readyDriveId, sessionUpdated }, setLibrary] = useState<{
+    state: AppState; readyDriveId: string | null; sessionUpdated?: number;
+  }>({
     state: INITIAL_STATE, readyDriveId: null,
   });
   const [isLoading, setIsLoading] = useState(true);
@@ -107,9 +109,9 @@ export function useFileSystem(network: SyncNetwork) {
 
   // Keep state in a ref to always have the latest version for functional updates and I/O
   const stateRef = useRef<AppState>(state);
-  const publish = useCallback((state: AppState, readyDriveId: string | null = null) => {
+  const publish = useCallback((state: AppState, readyDriveId: string | null = null, sessionUpdated?: number) => {
     stateRef.current = state;
-    setLibrary({ state, readyDriveId });
+    setLibrary({ state, readyDriveId, sessionUpdated });
   }, []);
 
   // Persist storage settings to localStorage
@@ -153,8 +155,8 @@ export function useFileSystem(network: SyncNetwork) {
       localStorage.setItem('driveDeviceId', device);
     }
     const engine = new DriveSync(driveFileId, driveToken, device, {
-      state: (state, ready) => {
-        publish(state, ready ? driveFileId : null);
+      state: (state, ready, sessionUpdated) => {
+        publish(state, ready ? driveFileId : null, sessionUpdated);
         setStorageError(current => current === driveCacheError ? null : current);
       },
       remote: setRemoteSession, status: setSyncStatus,
@@ -319,11 +321,11 @@ export function useFileSystem(network: SyncNetwork) {
   }, [isFileSystemAccessSupported, publish]);
 
   const writes = useRef(Promise.resolve());
-  const updateState = useCallback(async (update: StateUpdate, urgent = false, routine = false) => {
+  const updateState = useCallback(async (update: StateUpdate, urgent = false, routine = false, observedAt?: number) => {
     if (storageMode === 'google-drive') {
       if (!sync.current) return false;
       try {
-        const saved = await sync.current.edit(update, urgent, routine);
+        const saved = await sync.current.edit(update, urgent, routine, observedAt);
         if (saved) setStorageError(null);
         return saved;
       } catch (error) {
@@ -424,6 +426,7 @@ export function useFileSystem(network: SyncNetwork) {
     refreshDrive,
     setSyncPlayback,
     remoteSession,
+    sessionUpdated,
     storageError,
     linkedFile,
     localLibraryId,

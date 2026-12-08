@@ -16,7 +16,7 @@ import type { UsePodcastPlayerProps } from './usePodcastPlayer';
 type Command = Omit<Parameters<typeof AndroidPlayback.control>[0], 'profile'>;
 
 export function useAndroidPodcastPlayer({
-  profile, ready, state, updateState, remoteSession, skipBackwardSeconds, skipForwardSeconds,
+  profile, ready, state, updateState, remoteSession, sessionUpdated, skipBackwardSeconds, skipForwardSeconds,
   autoRemoveFinishedDownloads, finishDownload, refreshDownloads,
 }: UsePodcastPlayerProps) {
   const [playback, setPlayback] = useState<AndroidPlaybackState | null>(null);
@@ -25,15 +25,15 @@ export function useAndroidPodcastPlayer({
   const [connectionError, setConnectionError] = useState(false);
   const [remoteOffer, setRemoteOffer] = useState<ResumePoint | null>(null);
   const [acknowledgedRevision, setAcknowledgedRevision] = useState(0);
-  const storage = useRef({ state, updateState });
+  const storage = useRef({ state, updateState, sessionUpdated });
   const active = useRef(false);
   const operations = useRef(Promise.resolve());
   const saving = useRef(false);
   const lastCleanupRevision = useRef(0);
 
   useEffect(() => {
-    storage.current = { state, updateState };
-  }, [state, updateState]);
+    storage.current = { state, updateState, sessionUpdated };
+  }, [state, updateState, sessionUpdated]);
   useEffect(() => { setRemoteOffer(remoteSession); }, [remoteSession]);
 
   const request = useCallback((command: Command | (() => Command)) => {
@@ -52,11 +52,13 @@ export function useAndroidPodcastPlayer({
       setConnectionError(false);
       if (saving.current || !snapshot.changes.length) return;
       saving.current = true;
-      void storage.current.updateState(previous => applyAndroidPlayback(previous, snapshot), snapshot.urgent, !snapshot.urgent)
+      const observedAt = Math.max(...snapshot.changes.map(change => change.updated));
+      void storage.current.updateState((previous, versions) => applyAndroidPlayback(previous, snapshot, versions),
+        snapshot.urgent, !snapshot.urgent, observedAt)
         .then(async saved => {
           if (saved && active.current) {
             await AndroidPlayback.control({ profile, action: 'acknowledge', revision: snapshot.revision });
-            if (active.current && snapshot.changes.some(change => change.selected || change.finished)) {
+            if (active.current && snapshot.changes.some(change => change.selected || change.finished || change.demoted)) {
               setAcknowledgedRevision(snapshot.revision);
             }
           }
@@ -70,7 +72,7 @@ export function useAndroidPodcastPlayer({
     return operations.current;
   }, [profile, finishDownload, refreshDownloads]);
 
-  const open = useCallback(() => request(() => androidPlaybackOpen(storage.current.state)), [request]);
+  const open = useCallback(() => request(() => androidPlaybackOpen(storage.current.state, storage.current.sessionUpdated)), [request]);
 
   useEffect(() => {
     if (!ready) return;

@@ -1,6 +1,6 @@
 import type { AppState, Episode } from '../types.ts';
 import { accessProfile } from './profileStore.ts';
-import { applyBatch, coalescePlaybackCheckpoints, recordEdit, seedProfile } from './profileChanges.ts';
+import { applyBatch, coalescePlaybackCheckpoints, recordEdit, seedProfile, versionTime } from './profileChanges.ts';
 import type { Batch, Profile, StateUpdate } from './profileChanges.ts';
 import { downloadStateFile, DriveError, getStartPageToken, listBatchPage, listChangePage, reserveFileIds, uploadBatch } from './driveService.ts';
 
@@ -18,7 +18,7 @@ export function resumePoint(state: AppState): ResumePoint | null {
 }
 
 interface Events {
-  state: (state: AppState, ready: boolean) => void;
+  state: (state: AppState, ready: boolean, sessionUpdated?: number) => void;
   status: (status: SyncStatus) => void;
   remote: (point: ResumePoint | null) => void;
   expired: () => void;
@@ -31,6 +31,10 @@ function isDriveReady(profile: Profile) {
   // Older versions only recorded a successful pull timestamp.
   return profile.seeded && !!profile.feed && profile.feed.scanPage === undefined
     && (profile.initialPullComplete ?? profile.lastPull !== undefined);
+}
+
+function samePoint(a: ResumePoint | null, b: ResumePoint | null) {
+  return a?.episode.audioUrl === b?.episode.audioUrl && a?.time === b?.time;
 }
 
 export class DriveSync {
@@ -79,16 +83,19 @@ export class DriveSync {
     this.refresh();
   }
 
-  async edit(update: StateUpdate, urgent = false, routine = false) {
+  async edit(update: StateUpdate, urgent = false, routine = false, observedAt?: number) {
     if (this.stopped) return false;
     let saved = false;
+    let changedPoint = false;
     const profile = await this.store(this.id, p => {
       if (!isDriveReady(p)) return;
       saved = true;
-      return recordEdit(p, update, this.device, urgent, Date.now(), routine);
+      const before = resumePoint(p.state);
+      recordEdit(p, update, this.device, urgent, Date.now(), routine, observedAt);
+      changedPoint = !samePoint(before, resumePoint(p.state));
     });
     if (!saved) return false;
-    this.publish(profile);
+    this.publish(profile, false, changedPoint);
     if (profile.pending.length) this.schedule();
     return true;
   }
@@ -176,15 +183,14 @@ export class DriveSync {
     }, Math.max(0, wakeAt - Date.now()));
   }
 
-  private publish(profile: Profile, remote = false) {
+  private publish(profile: Profile, remote = false, updatePoint = true) {
     if (this.stopped) return;
     const previous = this.point;
     const wasReady = this.ready;
     this.ready = isDriveReady(profile);
-    this.point = resumePoint(profile.state);
-    this.events.state(profile.state, this.ready);
-    if (remote && wasReady && this.ready
-      && (previous?.episode.audioUrl !== this.point?.episode.audioUrl || previous?.time !== this.point?.time)) {
+    if (updatePoint) this.point = resumePoint(profile.state);
+    this.events.state(profile.state, this.ready, versionTime(profile.versions, 'lastPlayingEpisode'));
+    if (remote && wasReady && this.ready && !samePoint(previous, this.point)) {
       this.events.remote(this.point);
     }
   }
@@ -322,7 +328,7 @@ export class DriveSync {
     });
     if (!claimed) {
       // Another tab may have already applied the latest batches.
-      this.publish(profile, true);
+      if (!profile.pullLease || profile.pullLease.until <= now) this.publish(profile, true);
       // Bootstrap must finish before any newly queued changes are uploaded.
       return deferUntil || (!isDriveReady(profile) ? now + eventOverlap : 0);
     }
@@ -371,22 +377,25 @@ export class DriveSync {
           }
         }
         if (!this.online) break;
-        let becameReady = false;
+        let committed = false;
         profile = await this.store(this.id, p => {
           if (p.pullLease?.owner !== this.owner || !this.online) return;
           for (const batch of batches) applyBatch(p, batch);
           // Compact checkpoints already queued by older versions of the app.
           if (scan && page.scanPage === undefined) coalescePlaybackCheckpoints(p);
-          becameReady = !page.more && !isDriveReady(p);
           p.feed = { token: page.nextToken, scanPage: page.scanPage };
           if (!page.more) {
             // Commit readiness with the terminal cursor, including an empty terminal page.
             p.initialPullComplete = true;
             p.lastPull = now;
           }
+          committed = true;
         });
-        this.publish(profile, true);
-        if ((batches.length || becameReady) && !this.stopped) this.channel?.postMessage('pull');
+        if (committed) {
+          // An initialized player should only receive the settled result of the pull.
+          if (!this.ready || !page.more) this.publish(profile, !page.more);
+          if (!page.more && !this.stopped) this.channel?.postMessage('pull');
+        }
         if (!page.more || profile.pullLease?.owner !== this.owner) break;
       }
     } catch (error) {

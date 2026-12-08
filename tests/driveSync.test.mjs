@@ -209,6 +209,52 @@ function driveFeed(url, uploads = []) {
   return Response.json({ changes, newStartPageToken: String(uploads.length) });
 }
 
+test('a warm pull preserves edits during pagination and publishes only the final remote session', async t => {
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+  t.after(() => delete navigator.onLine);
+  const before = { ...position(10)(newProfile().state), queue: { primary: [ep], secondary: [] } };
+  const store = deviceStore();
+  await store('library', p => Object.assign(seedProfile(p, before), {
+    feed: { token: 'start' }, lastPull: 0, fileIds: ['reserved'],
+  }));
+  const remote = newProfile(before);
+  recordEdit(remote, state => ({ ...state, lastPlayingEpisode: null, queue: { primary: [], secondary: [] } }), 'web', true, 20);
+  recordEdit(remote, position(45), 'web', true, 30);
+  const nextRequested = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  t.after(() => reply.resolve());
+  const file = index => {
+    const { id } = remote.pending[index].batch;
+    return { id, name: id, appProperties: { profile: 'library' } };
+  };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const u = new URL(url);
+    if (options.method === 'POST') return Response.json({ id: 'reserved' });
+    if (u.searchParams.get('alt') === 'media') {
+      return Response.json(remote.pending.find(({ batch }) => u.pathname.endsWith(batch.id)).batch);
+    }
+    if (u.searchParams.get('pageToken') === 'start') {
+      return Response.json({ changes: [{ file: file(0) }], nextPageToken: 'next' });
+    }
+    nextRequested.resolve();
+    await reply.promise;
+    return Response.json({ changes: [{ file: file(1) }], newStartPageToken: 'terminal' });
+  });
+  const { engine, events } = syncSession(t, store, 'valid', 'phone');
+  await engine.restore();
+  await nextRequested.promise;
+  assert.equal(events.ready, true);
+  assert.equal(resumePoint(events.state).time, 10);
+  assert.equal(events.remote, undefined);
+  const queue = { primary: [], secondary: [{ ...ep, id: 'new', audioUrl: 'new' }] };
+  assert.equal(await engine.edit(state => ({ ...state, queue }), true), true);
+  assert.equal(events.remote, undefined);
+  reply.resolve();
+  await until(() => events.remote?.time === 45 && events.status === 'Synced');
+  assert.deepEqual(events.state.queue, queue);
+  assert.equal((await store('library')).feed.token, 'terminal');
+});
+
 test('an initialized legacy cache supports offline edits, restart and reconnect reconciliation', async t => {
   let online = false;
   Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => online });

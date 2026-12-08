@@ -4,6 +4,7 @@ import {
   androidPlaybackOpen, androidPlaybackQueue, androidSleepTimer, applyAndroidPlayback,
 } from '../src/services/androidPlaybackState.ts';
 import { INITIAL_STATE } from '../src/types.ts';
+import { applyBatch, newProfile, recordEdit, versionTime } from '../src/services/profileChanges.ts';
 
 const episode = id => ({ id, title: id, audioUrl: `https://example.org/${id}.mp3`, duration: 60 });
 const first = episode('first');
@@ -53,6 +54,41 @@ test('a pending native checkpoint preserves newer listening progress from Drive'
   assert.deepEqual(restored.queue, { primary: [], secondary: [second] });
   assert.equal(restored.playbackProgress[first.audioUrl], recent);
   assert.equal(restored.playbackProgress[second.audioUrl].currentTime, 15);
+});
+
+test('an older native selection cannot undo a Drive queue edit, cleared session or deleted progress', () => {
+  const initial = {
+    ...INITIAL_STATE, queue: { primary: [first], secondary: [second] }, lastPlayingEpisode: first,
+    playbackProgress: { [first.audioUrl]: { currentTime: 10, lastUpdated: 100 } },
+  };
+  const remote = newProfile(initial);
+  recordEdit(remote, state => ({
+    ...state, queue: { primary: [second], secondary: [] }, lastPlayingEpisode: null, playbackProgress: {},
+  }), 'web', true, 300);
+  const oldSnapshot = {
+    episode: first,
+    changes: [{ episode: first, selected: true, updated: 200, time: 20, duration: 60 }],
+  };
+  const reconcile = snapshot => (state, versions) => applyAndroidPlayback(state, snapshot, versions);
+  const profile = newProfile(initial);
+  recordEdit(profile, reconcile(oldSnapshot), 'phone', true, 900, false, 200);
+  assert.equal(profile.pending[0].batch.time, 200);
+  applyBatch(profile, remote.pending[0].batch);
+  assert.deepEqual(profile.state, remote.state);
+  assert.equal(androidPlaybackOpen(profile.state, versionTime(profile.versions, 'lastPlayingEpisode')).updated, 300);
+  recordEdit(profile, reconcile(oldSnapshot), 'phone', true, 901, false, 200);
+  assert.deepEqual(profile.state, remote.state);
+  assert.equal(profile.pending.length, 1);
+
+  const newSnapshot = {
+    episode: second,
+    changes: [{ episode: second, selected: true, updated: 400, time: 25, duration: 60 }],
+  };
+  recordEdit(profile, reconcile(newSnapshot), 'phone', true, 902, false, 400);
+  applyBatch(remote, profile.pending.at(-1).batch);
+  assert.deepEqual(profile.state, remote.state);
+  assert.equal(profile.state.lastPlayingEpisode, second);
+  assert.deepEqual(profile.state.queue, { primary: [], secondary: [] });
 });
 
 test('consumes direct selections made before the native journal reconciles', () => {

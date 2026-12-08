@@ -35,7 +35,7 @@ export interface Batch extends Stamp {
   changes: Change[];
 }
 
-export type StateUpdate = AppState | ((state: AppState) => AppState);
+export type StateUpdate = AppState | ((state: AppState, versions?: Profile['versions']) => AppState);
 export interface Profile {
   state: AppState;
   seeded: boolean;
@@ -70,9 +70,14 @@ function diffEntries<K extends MapField | 'subscriptions'>(
   }
 }
 
-export function recordEdit(profile: Profile, update: StateUpdate, device: string, urgent = false, now = Date.now(), routine = false) {
+export function versionTime(versions: Profile['versions'] | undefined, field: ScalarField | MapField, key?: string) {
+  return versions?.[JSON.stringify([field, key])]?.time;
+}
+
+export function recordEdit(profile: Profile, update: StateUpdate, device: string, urgent = false, now = Date.now(), routine = false,
+  observedAt?: number) {
   const before = profile.state;
-  const after = typeof update === 'function' ? update(before) : update;
+  const after = typeof update === 'function' ? update(before, profile.versions) : update;
   const changes: Change[] = [];
   if (before.subscriptions !== after.subscriptions) {
     const byFeed = (items: Podcast[]) => Object.fromEntries(items.map(p => [p.feedUrl, p]));
@@ -98,7 +103,8 @@ export function recordEdit(profile: Profile, update: StateUpdate, device: string
     }
   }
   if (changes.length) {
-    const batch = { id: crypto.randomUUID(), changes, device, time: Math.max(now, profile.clock + 1) };
+    // A native journal can be drained long after it was written. Keep its original order against unseen Drive edits.
+    const batch = { id: crypto.randomUUID(), changes, device, time: observedAt ?? Math.max(now, profile.clock + 1) };
     applyBatch(profile, batch);
     const url = after.lastPlayingEpisode?.audioUrl;
     const progress = changes.find(change => change.field === 'playbackProgress');

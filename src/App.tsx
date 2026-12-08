@@ -66,6 +66,7 @@ function Library({ storage, profile, downloads, connection }: {
     syncStatus,
     storageError,
     remoteSession,
+    sessionUpdated,
     refreshDrive,
     setSyncPlayback,
     linkedFile,
@@ -232,7 +233,7 @@ function Library({ storage, profile, downloads, connection }: {
     cancelSleepTimer,
   } = usePlayer({
     state, profile, ready, skipBackwardSeconds, skipForwardSeconds,
-    updateState, downloadedEpisodes, downloadsReady, remoteSession,
+    updateState, downloadedEpisodes, downloadsReady, remoteSession, sessionUpdated,
     autoRemoveFinishedDownloads, finishDownload: downloads.finishDownload, refreshDownloads: downloads.refreshDownloads,
   });
   const speedPodcastId = currentEpisode?.podcastId;
