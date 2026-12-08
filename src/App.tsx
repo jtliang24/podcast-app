@@ -161,7 +161,7 @@ function Library({ storage, profile, downloads, connection }: {
   const [actionError, setActionError] = useState<{ visit: number; message: string } | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [isRemovingFinishedDownloads, setIsRemovingFinishedDownloads] = useState(false);
-  const [importingStatus, setImportingStatus] = useState<string | null>(null);
+  const [opmlStatus, setOpmlStatus] = useState<{ busy: boolean; message: string; error?: boolean } | null>(null);
   const preferences = getPreferences(state);
   const { skipBackwardSeconds, skipForwardSeconds, autoRemoveFinishedDownloads } = preferences;
 
@@ -308,7 +308,7 @@ function Library({ storage, profile, downloads, connection }: {
     const addedAt = Date.now();
     const releaseDate = episodes ? latestEpisodeRelease(episodes) : undefined;
     let added = false;
-    await updateState(prev => {
+    const saved = await updateState(prev => {
       if (prev.subscriptions.some(s => s.feedUrl === podcast.feedUrl)) return prev;
       added = true;
       return {
@@ -318,7 +318,8 @@ function Library({ storage, profile, downloads, connection }: {
           : { ...prev.podcastReleaseDates, [podcast.feedUrl]: releaseDate },
       };
     });
-    return added;
+    if (!saved) return 'failed';
+    return added ? 'added' : 'duplicate';
   };
 
   const savePodcastReleaseDate = useCallback((feedUrl: string, episodes: Episode[]) => {
@@ -340,8 +341,8 @@ function Library({ storage, profile, downloads, connection }: {
       if (!isCurrentVisit(visit)) return;
       const added = await addSubscription(podcast, episodes);
       if (!isCurrentVisit(visit)) return;
-      if (!added) {
-        setError('Already subscribed to this podcast');
+      if (added !== 'added') {
+        setError(added === 'duplicate' ? 'Already subscribed to this podcast' : 'Could not save this subscription.');
         return;
       }
 
@@ -357,7 +358,7 @@ function Library({ storage, profile, downloads, connection }: {
   };
 
   const handleSubscribe = async (podcast: Podcast) => {
-    if (!await addSubscription(podcast)) return;
+    if (await addSubscription(podcast) !== 'added') return;
     try {
       const { episodes } = await fetchPodcastFeed(podcast.feedUrl);
       savePodcastReleaseDate(podcast.feedUrl, episodes);
@@ -593,41 +594,54 @@ function Library({ storage, profile, downloads, connection }: {
 
   // OPML and State Handlers
   const handleImportOPML = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const feedUrls = parseOPML(text);
-    
-    if (feedUrls.length === 0) {
-      setError('No podcast feeds found in the OPML file.');
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || opmlStatus?.busy) return;
+    setOpmlStatus({ busy: true, message: 'Reading OPML file…' });
+    let feedUrls: string[];
+    try {
+      feedUrls = parseOPML(await file.text());
+    } catch {
+      setOpmlStatus({ busy: false, error: true, message: 'Could not read this OPML file.' });
       return;
     }
-
-    setImportingStatus(`Found ${feedUrls.length} feeds. Starting import...`);
-    let updatedCount = 0;
-    let failCount = 0;
-
-    for (let i = 0; i < feedUrls.length; i++) {
-      const url = feedUrls[i];
-      setImportingStatus(`Importing ${i + 1}/${feedUrls.length}`);
+    if (!feedUrls.length) {
+      setOpmlStatus({ busy: false, error: true, message: 'No podcast feeds found in this OPML file.' });
+      return;
+    }
+    const subscribed = new Set(state.subscriptions.map(podcast => podcast.feedUrl));
+    const counts = { added: 0, duplicate: 0, failed: 0 };
+    for (const [index, url] of feedUrls.entries()) {
+      setOpmlStatus({ busy: true, message: `Importing feed ${index + 1} of ${feedUrls.length}…` });
       try {
+        if (subscribed.has(new URL(url).href)) {
+          counts.duplicate++;
+          continue;
+        }
         const { podcast, episodes } = await fetchPodcastFeed(url);
-        if (await addSubscription(podcast, episodes)) updatedCount++;
-      } catch (err) {
-        console.error('Failed to import podcast feed:', err);
-        failCount++;
+        const result = await addSubscription(podcast, episodes);
+        counts[result]++;
+        if (result !== 'failed') subscribed.add(podcast.feedUrl);
+      } catch {
+        counts.failed++;
       }
     }
-    setImportingStatus(`Import complete. Added ${updatedCount} podcasts.${failCount > 0 ? ` (${failCount} failed)` : ''}`);
-    setTimeout(() => setImportingStatus(null), 5000);
-    e.target.value = '';
+    setOpmlStatus({
+      busy: false,
+      message: `OPML import complete. Added ${counts.added}, skipped ${counts.duplicate}, failed ${counts.failed}.`,
+    });
   };
 
-  const handleExportOPML = () => {
+  const handleExportOPML = async () => {
+    setOpmlStatus(null);
     const opml = generateOPML(state.subscriptions);
     if (isAndroid) {
-      void AndroidFiles.exportFile({ name: 'subscriptions.opml', mimeType: 'text/xml', content: opml })
-        .catch(() => setError('Could not export your subscriptions.'));
+      try {
+        await AndroidFiles.exportFile({ name: 'subscriptions.opml', mimeType: 'text/xml', content: opml });
+      } catch {
+        setOpmlStatus({ busy: false, error: true, message: 'Could not export your subscriptions.' });
+      }
       return;
     }
     const blob = new Blob([opml], { type: 'text/xml' });
@@ -743,8 +757,6 @@ function Library({ storage, profile, downloads, connection }: {
           selectedPodcast={selectedPodcast}
           selectPodcast={selectPodcast}
           handleUnsubscribe={handleUnsubscribe}
-          handleImportOPML={handleImportOPML}
-          handleExportOPML={handleExportOPML}
         />
       </div>
       <main className={`min-w-0 flex-1 flex-col pb-44 md:pb-32 overflow-hidden ${queueOpen ? 'hidden' : 'flex'}`}>
@@ -753,8 +765,11 @@ function Library({ storage, profile, downloads, connection }: {
           <SettingsButton
             preferences={preferences}
             onChange={change => void updateState(previous => ({ ...previous, ...change }))}
-            onImport={handleImportState}
-            onExport={exportState}
+            onImportJSON={handleImportState}
+            onExportJSON={exportState}
+            onImportOPML={handleImportOPML}
+            onExportOPML={handleExportOPML}
+            opmlStatus={opmlStatus}
             storageError={storageError}
             androidFileActions={storageMode === 'android' ? { linkedFile, reconnectFile, choosingFile, linkAndroidFile } : undefined}
           />
@@ -802,7 +817,6 @@ function Library({ storage, profile, downloads, connection }: {
           handleAddByUrl={handleAddByUrl}
           isAddingByUrl={addingVisit === visit}
           error={(actionError?.visit === visit ? actionError.message : null) ?? podcastPage?.error ?? null}
-          importingStatus={importingStatus}
         />
 
         <div ref={contentRef} className="flex-1 overflow-y-auto p-8 custom-scrollbar">

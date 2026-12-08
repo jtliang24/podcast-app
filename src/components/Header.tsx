@@ -10,7 +10,6 @@ interface HeaderProps {
   handleAddByUrl: (e: React.FormEvent) => void;
   isAddingByUrl: boolean;
   error: string | null;
-  importingStatus: string | null;
 }
 
 const Header: React.FC<HeaderProps> = ({
@@ -22,7 +21,6 @@ const Header: React.FC<HeaderProps> = ({
   handleAddByUrl,
   isAddingByUrl,
   error,
-  importingStatus
 }) => {
   return (
     <header className="p-6 flex flex-col items-center bg-slate-950/50">
@@ -63,11 +61,6 @@ const Header: React.FC<HeaderProps> = ({
       {error && (
         <div className="mt-4 flex items-center text-red-400 bg-red-400/10 px-4 py-2 rounded-xl text-xs border border-red-400/20 animate-in fade-in slide-in-from-top-1">
           <AlertCircle size={14} className="mr-2" /> {error}
-        </div>
-      )}
-      {importingStatus && (
-        <div className="mt-4 flex items-center text-blue-400 bg-blue-400/10 px-4 py-2 rounded-xl text-xs border border-blue-400/20 animate-in fade-in slide-in-from-top-1">
-          <Loader2 size={14} className="mr-2 animate-spin" /> {importingStatus}
         </div>
       )}
     </header>

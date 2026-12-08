@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent } from 'react';
-import { FileJson, Save, Settings, X } from 'lucide-react';
+import { FileJson, Rss, Save, Settings, X } from 'lucide-react';
 import { SKIP_INTERVALS, SPEED_PRESETS } from '../types';
 import type { CellularDownload, SkipInterval } from '../types';
 import { formatSpeed } from '../services/preferences';
@@ -9,8 +9,11 @@ import type { Preferences } from '../services/preferences';
 interface Props {
   preferences: Preferences;
   onChange: (change: Partial<Preferences>) => void;
-  onImport: (event: ChangeEvent<HTMLInputElement>) => void;
-  onExport: () => void;
+  onImportJSON: (event: ChangeEvent<HTMLInputElement>) => void;
+  onExportJSON: () => void;
+  onImportOPML: (event: ChangeEvent<HTMLInputElement>) => void;
+  onExportOPML: () => void;
+  opmlStatus: { busy: boolean; message: string; error?: boolean } | null;
   storageError: string | null;
   androidFileActions?: {
     linkedFile: boolean;
@@ -28,11 +31,14 @@ const tabs = [
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
-export default function SettingsButton({ preferences, onChange, onImport, onExport, storageError, androidFileActions }: Props) {
+export default function SettingsButton({
+  preferences, onChange, onImportJSON, onExportJSON, onImportOPML, onExportOPML, opmlStatus, storageError, androidFileActions,
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const settingsRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const importRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const opmlInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>('preferences');
 
   const focusTab = (next: Tab) => {
@@ -164,14 +170,36 @@ export default function SettingsButton({ preferences, onChange, onImport, onExpo
         </div>
         {/* Data Portability Section */}
         <div id="settings-panel-portability" role="tabpanel" aria-labelledby="settings-tab-portability" hidden={tab !== 'portability'}>
-          <div className="flex flex-wrap gap-2">
-            <input ref={importRef} type="file" hidden accept=".json" onChange={onImport} />
-            <button type="button" className={fileButtonClass} onClick={() => importRef.current?.click()}>
-              <FileJson size={16} aria-hidden="true" /> Import JSON
-            </button>
-            <button type="button" className={fileButtonClass} onClick={onExport}>
-              <Save size={16} aria-hidden="true" /> Export JSON
-            </button>
+          <div className="space-y-4">
+            <section className="space-y-2" aria-labelledby="json-backup-heading">
+              <h3 id="json-backup-heading" className="font-semibold">Library backup</h3>
+              <div className="flex flex-wrap gap-2">
+                <input ref={jsonInputRef} type="file" hidden accept=".json" onChange={onImportJSON} />
+                <button type="button" className={fileButtonClass} disabled={opmlStatus?.busy} onClick={() => jsonInputRef.current?.click()}>
+                  <FileJson size={16} aria-hidden="true" /> Import JSON
+                </button>
+                <button type="button" className={fileButtonClass} onClick={onExportJSON}>
+                  <Save size={16} aria-hidden="true" /> Export JSON
+                </button>
+              </div>
+            </section>
+            <section className="space-y-2" aria-labelledby="opml-subscriptions-heading">
+              <h3 id="opml-subscriptions-heading" className="font-semibold">Subscription list</h3>
+              <div className="flex flex-wrap gap-2">
+                <input ref={opmlInputRef} type="file" hidden accept=".opml,.xml" onChange={onImportOPML} />
+                <button type="button" className={fileButtonClass} disabled={opmlStatus?.busy} onClick={() => opmlInputRef.current?.click()}>
+                  <Rss size={16} aria-hidden="true" /> Import OPML
+                </button>
+                <button type="button" className={fileButtonClass} disabled={opmlStatus?.busy} onClick={onExportOPML}>
+                  <Save size={16} aria-hidden="true" /> Export OPML
+                </button>
+              </div>
+              {opmlStatus && (
+                <p role={opmlStatus.error ? 'alert' : 'status'} className={opmlStatus.error ? 'text-sm text-red-300' : 'text-sm text-slate-300'}>
+                  {opmlStatus.message}
+                </p>
+              )}
+            </section>
           </div>
           {androidFileActions && (
             <section aria-labelledby="linked-json-heading" className="mt-5 space-y-3 border-t border-slate-700 pt-4">

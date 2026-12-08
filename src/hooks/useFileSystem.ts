@@ -52,25 +52,15 @@ async function getHandleFromIDB(): Promise<FileSystemFileHandle | undefined> {
 }
 
 const saveToOPFS = async (newState: AppState) => {
-  try {
-    const root = await navigator.storage.getDirectory();
-    const fileHandle = await root.getFileHandle('podcast_state.json', { create: true });
-    const writable = await fileHandle.createWritable();
-    await writable.write(JSON.stringify(newState, null, 2));
-    await writable.close();
-  } catch (err) {
-    console.error('Error saving to OPFS:', err);
-  }
+  const root = await navigator.storage.getDirectory();
+  const fileHandle = await root.getFileHandle('podcast_state.json', { create: true });
+  await saveState(fileHandle, newState);
 };
 
 const saveState = async (handle: FileSystemFileHandle, newState: AppState) => {
-  try {
-    const writable = await handle.createWritable();
-    await writable.write(JSON.stringify(newState, null, 2));
-    await writable.close();
-  } catch (err) {
-    console.error('Error saving state:', err);
-  }
+  const writable = await handle.createWritable();
+  await writable.write(JSON.stringify(newState, null, 2));
+  await writable.close();
 };
 
 export function useFileSystem(network: SyncNetwork) {
@@ -325,7 +315,9 @@ export function useFileSystem(network: SyncNetwork) {
         return false;
       }
     }
-    const next = typeof update === 'function' ? update(stateRef.current) : update;
+    const previous = stateRef.current;
+    const next = typeof update === 'function' ? update(previous) : update;
+    if (next === previous) return true;
     // Immediate state update for UI responsiveness
     publish(next);
     // Persist to disk in action order.
@@ -343,6 +335,7 @@ export function useFileSystem(network: SyncNetwork) {
       await write;
       return true;
     } catch {
+      if (stateRef.current === next) publish(previous);
       setStorageError('Could not save this change on this device.');
       return false;
     }

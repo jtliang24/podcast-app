@@ -1,4 +1,4 @@
-import { XMLParser, XMLBuilder } from 'fast-xml-parser';
+import { XMLParser, XMLBuilder, XMLValidator } from 'fast-xml-parser';
 import type { Podcast, Episode, InlineChapter, TranscriptRef } from '../types';
 import { isPrivateSubstackFeed, isSubstackHost, substackFeedEndpoint, substackFeedHeader } from './substackFeed.ts';
 import { feedRelayEndpoint, feedRelayHeader } from './feedRelay.ts';
@@ -368,7 +368,8 @@ export async function searchPodcasts(query: string): Promise<Podcast[]> {
 
 export function parseOPML(opmlText: string): string[] {
   try {
-    const jsonObj = xmlParser.parse(opmlText) as Record<string, unknown>;
+    if (XMLValidator.validate(opmlText) !== true) return [];
+    const { opml } = xmlParser.parse(opmlText) as { opml?: { body?: { outline?: unknown } } };
     const feeds: string[] = [];
 
     const traverse = (item: unknown) => {
@@ -382,16 +383,12 @@ export function parseOPML(opmlText: string): string[] {
           feeds.push(String(xmlUrl));
         }
         
-        // Continue traversing all properties to find nested outlines or other structures
-        Object.keys(obj).forEach(key => {
-          if (key !== '@_xmlUrl' && key !== '@_xmlurl' && key !== '@_XMLURL') {
-            traverse(obj[key]);
-          }
-        });
+        // Follow nested categories used by other podcast apps.
+        traverse(obj.outline);
       }
     };
 
-    traverse(jsonObj);
+    traverse(opml?.body?.outline);
     // Return unique URLs
     return [...new Set(feeds)];
   } catch (err) {

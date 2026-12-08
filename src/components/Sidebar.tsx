@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Upload, Download, HardDrive, Clock, Trash2 } from 'lucide-react';
+import { HardDrive, Clock, Trash2 } from 'lucide-react';
 import type { AppState, Podcast, SubscriptionSortDirection, SubscriptionSortField } from '../types';
 import { sortSubscriptions } from '../services/subscriptionSort';
 
@@ -11,8 +11,6 @@ interface SidebarProps {
   selectedPodcast: Podcast | null;
   selectPodcast: (podcast: Podcast) => void;
   handleUnsubscribe: (feedUrl: string) => void;
-  handleImportOPML: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  handleExportOPML: () => void;
 }
 
 const Sidebar: React.FC<SidebarProps> = ({
@@ -23,8 +21,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   selectedPodcast,
   selectPodcast,
   handleUnsubscribe,
-  handleImportOPML,
-  handleExportOPML,
 }) => {
   const {
     subscriptions, subscriptionSortField = 'release-date', subscriptionSortDirection = 'descending',
@@ -39,17 +35,8 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="h-full w-full md:w-64 border-r border-slate-800 flex flex-col bg-slate-900">
-      <div className="p-6 border-b border-slate-800 font-bold flex justify-between items-center">
+      <div className="p-6 border-b border-slate-800 font-bold">
         <span className="tracking-tight">Subscriptions</span>
-        <div className="flex space-x-2 text-slate-500">
-          <label className="cursor-pointer hover:text-white transition-colors" title="Import OPML">
-            <Upload size={16} />
-            <input type="file" className="hidden" onChange={handleImportOPML} accept=".opml,.xml" />
-          </label>
-          <button onClick={handleExportOPML} className="hover:text-white transition-colors" title="Export OPML">
-            <Download size={16} />
-          </button>
-        </div>
       </div>
       
       <div className="p-4 border-b border-slate-800 flex flex-col space-y-2">
