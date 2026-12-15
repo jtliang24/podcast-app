@@ -20,7 +20,7 @@ A modern, local-first podcast listening application designed for privacy, portab
 
 ## 🛠️ Technology Stack
 
-- **Frontend**: React 19, TypeScript, Vite 6
+- **Frontend**: React 19, TypeScript, Vite 8
 - **Styling**: Tailwind CSS
 - **Persistence**: File System Access API, Origin Private File System (OPFS), IndexedDB, Google Drive API
 - **Icons**: Lucide React
@@ -30,7 +30,7 @@ A modern, local-first podcast listening application designed for privacy, portab
 
 ### Prerequisites
 
-- Node.js (Latest LTS recommended)
+- Node.js 24 or newer
 - [Nix](https://nixos.org/) with Flakes enabled (Optional, for a reproducible development environment)
 
 ### Installation
@@ -164,17 +164,18 @@ one; reopen the app and sign in to restore the relay.
 
 ## Android APK
 
-The app supports Android 6.0 (API 23) and later with an up-to-date Android
-System WebView or Chrome. Google Drive sync requires Google Play services.
+The APK requires Android 12 (API 31) or later and an up-to-date Android System
+WebView or Chrome. Google Drive sync requires Google Play services. On older
+Android devices, use the web app in a browser that supports the PWA.
 
 ### Build a debug APK
 
-Install Node.js 20 or newer, JDK 21, Android SDK Platform 35, and Android SDK
-Build-Tools 34.0.0 and 35.0.0. Set `JAVA_HOME` to the JDK path. Set
+Install Node.js 24 or newer, JDK 21, Android SDK Platform 37.0, and Android SDK
+Build-Tools 36.0.0. Set `JAVA_HOME` to the JDK path. Set
 `ANDROID_HOME`, or set `sdk.dir` in `android/local.properties`, to the SDK path.
-Capacitor Core, CLI, and Android are pinned to 7.4.4. The project includes the
-Gradle 8.11.1 wrapper.
-[Capacitor 7 Android setup](https://capacitorjs.com/docs/v7/getting-started/environment-setup)
+Capacitor Core, CLI, and Android are pinned to 9.2.0. The project includes the
+Gradle 9.8.2 wrapper.
+[Capacitor Android setup](https://capacitorjs.com/docs/getting-started/environment-setup)
 
 Run these commands from the repository root.
 
@@ -248,7 +249,7 @@ above, then build and verify the APK from `android/` with signing configured.
 
 ```bash
 ./gradlew assembleRelease
-"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs \
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs \
   app/build/outputs/apk/release/app-release.apk
 ```
 
@@ -272,7 +273,7 @@ Verify the release-signed APK on a physical phone before publishing.
 Name the APK `podcast-player-<version>.apk`. From its directory, run
 `sha256sum podcast-player-<version>.apk > podcast-player-<version>.apk.sha256`.
 Attach both files to the corresponding version tag's repository release and
-include the Android 6.0 minimum and the installation steps below.
+include the Android 12 minimum and the installation steps below.
 
 On your phone, download the APK from the repository's release page and open it
 with Android's package installer. If prompted, enable **Allow from this

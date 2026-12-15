@@ -5,7 +5,6 @@ const config: CapacitorConfig = {
   appName: 'Podcast Player',
   webDir: 'dist',
   loggingBehavior: 'none',
-  android: { adjustMarginsForEdgeToEdge: 'auto' },
 };
 
 export default config;

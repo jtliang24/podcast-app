@@ -3,6 +3,7 @@ package io.github.jtliang24.podcastapp;
 import android.app.PendingIntent;
 import android.os.Bundle;
 import android.webkit.WebView;
+import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultCallback;
@@ -32,6 +33,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PodcastDrivePlugin.class);
         registerPlugin(PodcastNavigationPlugin.class);
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
 
         getOnBackPressedDispatcher().addCallback(this, navigationBack);
         if (bridge != null) {

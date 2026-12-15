@@ -1,13 +1,24 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { VitePWA } from 'vite-plugin-pwa'
+import { VitePWA } from '@unplugin-pwa/vite'
 import mkcert from 'vite-plugin-mkcert'
-import { substackFeedPlugin } from './server/substackFeed'
-import { feedRelayPlugin } from './server/feedRelay'
+import { substackFeedPlugin } from './server/substackFeed.ts'
+import { feedRelayPlugin } from './server/feedRelay.ts'
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => ({
   envPrefix: mode === 'android' ? 'VITE_ANDROID_' : 'VITE_',
+  build: {
+    // Keep the previous web bundle targets for devices that use the PWA.
+    target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ }],
+        },
+      },
+    },
+  },
   server: {
     https: {},
     allowedHosts: true,
@@ -24,10 +35,11 @@ export default defineConfig(({ mode }) => ({
     VitePWA({
       disable: mode === 'android',
       registerType: 'autoUpdate',
+      generateSW: { navigateFallback: 'index.html' },
       // Cloudflare Access only admits requests that carry its cookie, which manifest requests omit by default.
       useCredentials: mode === 'online',
-      includeAssets: ['favicon.svg', 'icons.svg'],
-      manifest: {
+      includeAssets: ['icons.svg'],
+      manifest: mode === 'android' ? false : {
         name: 'Podcast Player',
         short_name: 'PodPlayer',
         description: 'Local-first, syncable podcast listening app',

@@ -52,11 +52,11 @@ jobs:
       - name: Install required Android SDK packages
         shell: bash
         run: |
-          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
-                ! -x "$ANDROID_HOME/build-tools/34.0.0/aapt2" ||
-                ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ||
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
             sdkmanager --sdk_root="$ANDROID_HOME" --install \
-              'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
+              'platforms;android-37.0' 'build-tools;36.0.0'
           fi
 
       - name: Sign the release APK
@@ -82,7 +82,7 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           apk=android/app/build/outputs/apk/release/app-release.apk
-          build_tools="$ANDROID_HOME/build-tools/35.0.0"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
           "$build_tools/apksigner" verify --verbose --print-certs "$apk"
           apk_info=$("$build_tools/aapt" dump badging "$apk")
           if [[ "$apk_info" != *"versionName='$version'"* ]]; then
@@ -132,5 +132,5 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
               --verify-tag --draft --title "Podcast Player $GITHUB_REF_NAME" --generate-notes \
-              --notes "Requires Android 6.0 or later. Download the APK and open it with Android's package installer. If prompted, allow installs from the app you downloaded it with."
+              --notes "Requires Android 12 or later. On older Android devices, use the web app in a supported browser. Download the APK and open it with Android's package installer. If prompted, allow installs from the app you downloaded it with."
           fi

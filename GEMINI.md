@@ -4,7 +4,7 @@ A portable, local-first podcast listening application built with **React**, **Ty
 
 ## Core Technologies
 - **Frontend:** React 19, TypeScript, Tailwind CSS
-- **Build Tool:** Vite 6
+- **Build Tool:** Vite 8
 - **Local Development:** `vite-plugin-mkcert` (Local HTTPS for PWA testing)
 - **Data Persistence (Synced):** File System Access API (Desktop), Origin Private File System (OPFS, Mobile), and Google Drive API (Cloud Sync)
 - **Data Persistence (Local/Offline):** **IndexedDB** (for storing episode metadata, audio blobs, and file handles)
