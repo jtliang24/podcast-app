@@ -31,6 +31,7 @@ import ReportBugButton from './components/ReportBugButton';
 import SettingsButton from './components/SettingsButton';
 import DownloadConfirmation from './components/DownloadConfirmation';
 import SyncProgress from './components/SyncProgress';
+import DriveSyncIndicator from './components/DriveSyncIndicator';
 
 const usePlayer = isAndroid ? useAndroidPodcastPlayer : usePodcastPlayer;
 
@@ -65,7 +66,7 @@ function Library({ storage, profile, downloads, connection }: {
     driveFileId,
     driveReady,
     syncStatus,
-    showDriveSyncProgress,
+    driveSyncProgress,
     compression,
     compressionProgress,
     setCompressionSchedule,
@@ -669,9 +670,9 @@ function Library({ storage, profile, downloads, connection }: {
 
   const withDriveSyncProgress = (screen: React.ReactNode) => (
     <div className="flex min-h-screen flex-col">
-      {showDriveSyncProgress && (
+      {driveSyncProgress && (
         <div className="sticky top-0 z-40 flex justify-center bg-slate-950 px-4 py-2">
-          <div className="w-full max-w-sm"><SyncProgress progress={{ label: 'Syncing with Google Drive' }} /></div>
+          <div className="w-full max-w-sm"><DriveSyncIndicator progress={driveSyncProgress} /></div>
         </div>
       )}
       {screen}

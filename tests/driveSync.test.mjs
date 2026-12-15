@@ -136,6 +136,7 @@ test('the first playback state waits for all historical pages and the empty term
   const finishTerminal = Promise.withResolvers();
   const terminalStaged = Promise.withResolvers();
   const commitTerminal = Promise.withResolvers();
+  const downloaded = [];
   t.after(() => { finishHistory.resolve(); finishTerminal.resolve(); commitTerminal.resolve(); });
 
   const store = deviceStore(async profile => {
@@ -148,8 +149,10 @@ test('the first playback state waits for all historical pages and the empty term
     const u = new URL(url);
     const cursor = u.searchParams.get('pageToken');
     if (u.pathname.endsWith('/startPageToken')) return Response.json({ startPageToken: 'start' });
+    if (u.searchParams.get('fields') === 'size') return Response.json({ size: String(Buffer.byteLength(JSON.stringify(snapshot))) });
     if (u.searchParams.get('alt') === 'media') {
       const id = u.pathname.split('/').at(-1);
+      downloaded.push(id);
       return Response.json(id === 'library' ? snapshot : batches.find(batch => batch.id === id));
     }
     if (u.pathname.endsWith('/files')) {
@@ -173,12 +176,12 @@ test('the first playback state waits for all historical pages and the empty term
   await Promise.all([tab.engine.restore(), peer.engine.restore()]);
   await historyRequested.promise;
   assert.equal(tab.events.ready, false);
-  assert.deepEqual(tab.events.state.queue, { ...queue, secondary: [] });
+  assert.deepEqual(downloaded, []);
   assert.equal(await tab.engine.edit(() => assert.fail('Initial sync must block this edit'), true), false);
 
   finishHistory.resolve();
   await terminalRequested.promise;
-  assert.equal(resumePoint(tab.events.state).time, 47);
+  assert.deepEqual(downloaded, []);
   assert.equal(tab.events.ready, false);
   assert.equal(tab.events.remote, undefined);
   assert.equal(peer.events.ready, false);
@@ -187,8 +190,10 @@ test('the first playback state waits for all historical pages and the empty term
   finishTerminal.resolve();
   const staged = await terminalStaged.promise;
   assert.equal(staged.feed.token, 'caught-up');
+  assert.deepEqual(downloaded, ['library', ...files.map(file => file.id)]);
   const beforeCommit = await store('library');
   assert.equal(beforeCommit.feed.token, 'terminal');
+  assert.equal(resumePoint(beforeCommit.state).time, 47);
   assert.equal(beforeCommit.initialPullComplete, undefined);
   assert.equal(tab.events.firstReadyState, undefined);
   assert.equal(peer.events.firstReadyState, undefined);
@@ -389,6 +394,7 @@ test('an initialized legacy cache supports offline edits, restart and reconnect 
       const id = u.pathname.split('/').at(-1);
       return Response.json(id === 'library' ? { subscriptions: [show] } : uploads.get(id).batch);
     }
+    if (u.searchParams.get('fields') === 'size') return Response.json({});
     const feed = driveFeed(u, [...uploads.values()].map(({ meta }) => meta));
     if (feed) return feed;
     if (u.searchParams.get('q').includes("name = 'podcast_state.json'")) {
@@ -562,13 +568,18 @@ function useClock(t) {
   };
 }
 
-test('a slow Drive run shows one progress bar through authorization, download, apply, and upload', async t => {
+test('a slow Drive run reports downloaded and committed bytes after sizing the whole pull', async t => {
   const tick = useClock(t);
   const renew = Promise.withResolvers();
-  const download = Promise.withResolvers();
+  const lastPage = Promise.withResolvers();
   const apply = Promise.withResolvers();
   const upload = Promise.withResolvers();
-  const snapshot = newProfile().state;
+  const finishDownload = Promise.withResolvers();
+  const snapshot = Buffer.from(JSON.stringify({ subscriptions: [{ ...show, title: 'Café' }] }));
+  const batches = ['first', 'second'].map((id, time) => Buffer.from(JSON.stringify({ id, time, device: 'web', changes: [] })));
+  const files = ['first', 'second'].map((id, i) => ({ id, name: id, size: String(batches[i].length), appProperties: { profile: 'library' } }));
+  const total = snapshot.length + batches[0].length + batches[1].length;
+  let body;
   let stage;
   const store = deviceStore(async profile => {
     if (stage === 'download' && profile.seeded) {
@@ -585,11 +596,23 @@ test('a slow Drive run shows one progress bar through authorization, download, a
     }
     if (route.pathname.endsWith('/generateIds')) return Response.json({ ids: ['reserved'] });
     if (route.pathname.endsWith('/startPageToken')) return Response.json({ startPageToken: 'start' });
+    if (route.searchParams.get('fields') === 'size') return Response.json({ size: String(snapshot.length) });
     if (route.pathname.endsWith('/files/library')) {
       stage = 'download';
-      return download.promise;
+      return new Response(new ReadableStream({ start(controller) { body = controller; } }));
     }
-    if (route.pathname.endsWith('/changes')) return Response.json({ changes: [], newStartPageToken: 'end' });
+    if (route.pathname.endsWith('/files/first')) return new Response(batches[0]);
+    if (route.pathname.endsWith('/files/second')) {
+      await finishDownload.promise;
+      return new Response(batches[1]);
+    }
+    if (route.pathname.endsWith('/changes')) {
+      assert.match(route.searchParams.get('fields'), /file\(id,name,size,/);
+      if (route.searchParams.get('pageToken') === 'start') return Response.json({ changes: [{ file: files[0] }], nextPageToken: 'last' });
+      stage = 'listing';
+      await lastPage.promise;
+      return Response.json({ changes: files.map(file => ({ file })), newStartPageToken: 'end' });
+    }
     return Response.json({ files: route.searchParams.get('q').includes('podcast_state.json') ? [{ id: 'library' }] : [] });
   });
   const { engine, events } = syncSession(t, store, null, 'phone', () => renew.promise);
@@ -599,23 +622,40 @@ test('a slow Drive run shows one progress bar through authorization, download, a
   await tick(4999);
   assert.deepEqual(events.progress, []);
   await tick(1);
-  assert.deepEqual(events.progress, [true]);
+  assert.deepEqual(events.progress, [{ phase: 'discovering' }]);
   renew.resolve('valid');
   await tick();
+  assert.equal(stage, 'listing');
+  assert.deepEqual(events.progress.at(-1), { phase: 'discovering' });
+  lastPage.resolve();
+  await tick();
   assert.equal(stage, 'download');
-  assert.deepEqual(events.progress, [true]);
-  download.resolve(Response.json(snapshot));
+  const counts = (downloadedBytes, appliedBytes) => ({ phase: 'downloading', totalBytes: total, downloadedBytes, appliedBytes });
+  assert.deepEqual(events.progress.at(-1), counts(0, 0));
+  await tick(200);
+  const split = snapshot.indexOf(0xc3) + 1;
+  body.enqueue(snapshot.subarray(0, split));
+  await tick();
+  assert.deepEqual(events.progress.at(-1), counts(split, 0));
+  body.enqueue(snapshot.subarray(split));
+  body.close();
   await tick();
   assert.equal(stage, 'apply');
-  assert.deepEqual(events.progress, [true]);
+  assert.deepEqual(events.progress.at(-1), counts(snapshot.length, 0));
   apply.resolve();
+  await tick();
+  assert.deepEqual(events.progress.at(-1), counts(snapshot.length + batches[0].length, snapshot.length + batches[0].length));
+  assert.equal(events.ready, false);
+  finishDownload.resolve();
   await tick();
   assert.equal(stage, 'upload');
   assert.equal(events.ready, true);
-  assert.deepEqual(events.progress, [true]);
+  assert.ok(events.progress.some(progress => progress?.appliedBytes === total && progress.downloadedBytes === total));
+  assert.equal(events.state.subscriptions[0].title, 'Café');
+  assert.deepEqual(events.progress.at(-1), { phase: 'uploading' });
   upload.resolve(Response.json({ id: 'reserved' }));
   await tick();
-  assert.deepEqual(events.progress, [true, false]);
+  assert.equal(events.progress.at(-1), null);
   assert.equal(events.status, 'Synced');
 });
 
@@ -641,27 +681,27 @@ for (const outcome of ['fast completion', 'failure', 'offline', 'profile change'
       return;
     }
     await tick(5000);
-    assert.deepEqual(events.progress, [true]);
+    assert.deepEqual(events.progress, [{ phase: 'discovering' }]);
     if (outcome === 'failure') initial.resolve(new Response(null, { status: 500 }));
     if (outcome === 'offline') engine.setEnvironment('offline', true, false);
     if (outcome === 'profile change') engine.stop();
     await tick();
-    assert.deepEqual(events.progress, [true, false]);
+    assert.deepEqual(events.progress, [{ phase: 'discovering' }, null]);
     initial.resolve(success());
     await tick();
     if (outcome === 'failure') {
       await tick(2000);
       assert.equal(fetch.mock.callCount(), 2);
       await tick(4999);
-      assert.deepEqual(events.progress, [true, false]);
+      assert.equal(events.progress.at(-1), null);
       await tick(1);
-      assert.deepEqual(events.progress, [true, false, true]);
+      assert.deepEqual(events.progress.at(-1), { phase: 'discovering' });
       retry.resolve(success());
       await tick();
-      assert.deepEqual(events.progress, [true, false, true, false]);
+      assert.equal(events.progress.at(-1), null);
     } else {
       await tick(5000);
-      assert.deepEqual(events.progress, [true, false]);
+      assert.deepEqual(events.progress, [{ phase: 'discovering' }, null]);
     }
   });
 }
@@ -837,6 +877,7 @@ test('an incomplete cache resumes from its saved cursor and uploads pending edit
       requests.push('start');
       return Response.json({ startPageToken: 'first' });
     }
+    if (u.searchParams.get('fields') === 'size') return Response.json({});
     if (u.pathname.endsWith('/changes')) {
       const cursor = u.searchParams.get('pageToken');
       requests.push(cursor);
@@ -862,7 +903,7 @@ test('an incomplete cache resumes from its saved cursor and uploads pending edit
   const first = syncSession(t, store, 'valid', 'desktop');
   await first.engine.restore();
   await tick();
-  assert.deepEqual(requests, ['start', 'snapshot', 'scan', 'first', 'second']);
+  assert.deepEqual(requests, ['start', 'scan', 'first', 'second', 'snapshot']);
   let profile = await store('library');
   assert.equal(profile.feed.token, 'second');
   assert.equal(profile.initialPullComplete, undefined);
@@ -1105,25 +1146,43 @@ test('archive restores use fewer Drive requests and routine sync preserves pendi
 });
 
 test('restore discovers a replacement when a listed file vanishes before download', async t => {
-  Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
-  t.after(() => delete navigator.onLine);
+  const tick = useClock(t);
   const batches = archiveBatches();
   const archive = Buffer.from(await new Response(new Blob([JSON.stringify({ version: 1, batches: retainDriveBatches(batches) })])
     .stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const listReplacement = Promise.withResolvers();
+  const downloadReplacement = Promise.withResolvers();
   const hooks = {
-    list(listed, archivesOnly) {
-      if (archivesOnly || drive.files.has('replacement')) return;
+    async list(listed, archivesOnly) {
+      if (archivesOnly) {
+        await listReplacement.promise;
+        return;
+      }
+      if (drive.files.has('replacement')) return;
       drive.files.clear();
       const file = { id: 'replacement', name: 'replacement.archive.gz', appProperties: { profile: 'library', kind: 'archive' } };
       drive.files.set(file.id, { file, body: archive });
       // An archive already in the account can be discovered even if there is no new creation event.
       assert.ok(listed.length);
     },
+    download: () => downloadReplacement.promise,
   };
   const drive = archiveFixture(t, batches, hooks);
   const restored = syncSession(t, deviceStore(), 'valid', 'restored');
   await restored.engine.restore();
-  await until(() => restored.events.ready);
+  await tick();
+  await tick(5000);
+  assert.deepEqual(restored.events.progress.at(-1), { phase: 'discovering' });
+  listReplacement.resolve();
+  await tick();
+  // The archive has no advertised size. The unavailable source files must be excluded.
+  assert.deepEqual(restored.events.progress.at(-1), { phase: 'downloading', totalBytes: undefined, downloadedBytes: 2, appliedBytes: 2 });
+  downloadReplacement.resolve();
+  await until(() => restored.events.status === 'Synced');
+  assert.ok(restored.events.progress.some(progress => progress?.appliedBytes === archive.length + 2
+    && progress.totalBytes === archive.length + 2));
+  assert.equal(restored.events.progress.at(-1), null);
+  assert.equal(restored.events.ready, true);
   assert.equal(resumePoint(restored.events.state).time, 12);
   assert.equal(drive.requests.filter(request => request.id === 'replacement' && request.media).length, 1);
 });

@@ -3,12 +3,14 @@ import { accessProfile } from './profileStore.ts';
 import { applyBatch, coalescePlaybackCheckpoints, recordEdit, seedProfile, versionTime } from './profileChanges.ts';
 import type { Batch, Profile, StateUpdate } from './profileChanges.ts';
 import {
-  downloadDriveBytes, downloadStateFile, DriveError, getStartPageToken, isArchiveFile, isDriveFileUnavailable,
+  downloadDriveBytes, downloadStateFile, DriveError, getStartPageToken, getStateFileSize, isArchiveFile, isDriveFileUnavailable,
   listArchives, listBatchPage, listChangePage, reserveFileIds, searchStateFile, uploadBatch,
 } from './driveService.ts';
 import type { DriveFile } from './driveService.ts';
 import { compressDrive, compressionIntervals, defaultCompression, parseDriveBatch, readArchive } from './driveArchive.ts';
 import type { CompressionCleanup, CompressionProgress, CompressionResult, CompressionSchedule, CompressionSettings } from './driveArchive.ts';
+import { DriveTransfer } from './driveSyncProgress.ts';
+import type { DriveSyncProgress } from './driveSyncProgress.ts';
 
 const pollInterval = 15_000;
 const pullLeaseDuration = 120_000;
@@ -30,7 +32,7 @@ interface Events {
   status: (status: SyncStatus) => void;
   remote: (point: ResumePoint | null) => void;
   expired: () => void;
-  progress?: (visible: boolean) => void;
+  progress?: (progress: DriveSyncProgress | null) => void;
   compression?: (settings: CompressionSettings) => void;
   compressionProgress?: (progress: CompressionProgress | null) => void;
   renew?: (rejectedToken: string | null) => Promise<string | undefined>;
@@ -38,6 +40,14 @@ interface Events {
 
 type Pull = 'event' | 'periodic';
 type Pending = Profile['pending'][number];
+type ReportProgress = (progress: DriveSyncProgress) => void;
+
+interface PullPage {
+  files: DriveFile[];
+  feed: NonNullable<Profile['feed']>;
+  scanFinished: boolean;
+  more: boolean;
+}
 
 function isDriveReady(profile: Profile) {
   // Older versions only recorded a successful pull timestamp.
@@ -47,6 +57,10 @@ function isDriveReady(profile: Profile) {
 
 function samePoint(a: ResumePoint | null, b: ResumePoint | null) {
   return a?.episode.audioUrl === b?.episode.audioUrl && a?.time === b?.time;
+}
+
+function isUnseen(file: DriveFile, profile: Profile) {
+  return isArchiveFile(file) ? !Object.hasOwn(profile.appliedArchives ?? {}, file.id) : !Object.hasOwn(profile.applied, file.name);
 }
 
 export class DriveSync {
@@ -73,6 +87,7 @@ export class DriveSync {
   private pollTimer?: ReturnType<typeof setTimeout>;
   private progressTimer?: ReturnType<typeof setTimeout>;
   private progressVisible = false;
+  private reportProgress?: ReportProgress;
   private retryDelay = 2000;
   private retryAt = 0;
   private owner = crypto.randomUUID();
@@ -210,10 +225,27 @@ export class DriveSync {
   private clearProgress() {
     clearTimeout(this.progressTimer);
     this.progressTimer = undefined;
+    this.reportProgress = undefined;
     if (this.progressVisible) {
       this.progressVisible = false;
-      this.events.progress?.(false);
+      this.events.progress?.(null);
     }
+  }
+
+  private startProgress(): ReportProgress {
+    let latest: DriveSyncProgress = { phase: 'discovering' };
+    const report: ReportProgress = progress => {
+      if (this.reportProgress !== report) return;
+      latest = progress;
+      if (this.progressVisible) this.events.progress?.(progress);
+    };
+    this.reportProgress = report;
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined;
+      this.progressVisible = true;
+      this.events.progress?.(latest);
+    }, progressDelay);
+    return report;
   }
 
   private get online() {
@@ -280,12 +312,9 @@ export class DriveSync {
     let token = this.token;
     this.running = true;
     this.workRequested = false;
-    this.progressTimer = setTimeout(() => {
-      this.progressTimer = undefined;
-      this.progressVisible = true;
-      this.events.progress?.(true);
-    }, progressDelay);
+    const report = this.startProgress();
     let nextWake = Infinity;
+    let uploading = false;
     try {
       if (!token) {
         this.events.status('Syncing');
@@ -318,8 +347,10 @@ export class DriveSync {
         if (pull || !isDriveReady(profile)) {
           this.events.status('Syncing');
           this.pulling = true;
+          uploading = false;
+          report({ phase: 'discovering' });
           try {
-            const deferUntil = await this.pullChanges(token, pull ?? 'event');
+            const deferUntil = await this.pullChanges(token, pull ?? 'event', report);
             synced = !deferUntil;
             if (deferUntil) {
               if (pull === 'periodic') this.armPoll(deferUntil);
@@ -351,6 +382,10 @@ export class DriveSync {
 
         if (!this.nextUpload(profile, Date.now())) break;
         this.events.status('Syncing');
+        if (!uploading) {
+          uploading = true;
+          report({ phase: 'uploading' });
+        }
         // Give a foreground pull a turn even when playback keeps adding checkpoints.
         profile = await this.uploadNext(token);
         if (nextWake !== Infinity && this.pull) break;
@@ -518,9 +553,36 @@ export class DriveSync {
     });
   }
 
-  private async readFiles(token: string, files: DriveFile[], renewLease: () => Promise<boolean>) {
+  private async planPull(token: string, profile: Profile, renewLease: () => Promise<boolean>) {
+    const pages: PullPage[] = [];
+    const planned = new Set<string>();
+    let feed = profile.feed;
+    while (feed && this.online) {
+      const { token: cursor, scanPage } = feed;
+      const scan = scanPage !== undefined;
+      const page = scan
+        ? await listBatchPage(token, this.id, scanPage).then(({ files, nextPageToken }) => ({
+          files, nextToken: cursor, scanPage: nextPageToken || undefined, more: true, removed: false,
+        }))
+        : { ...await listChangePage(token, this.id, cursor), scanPage: undefined };
+      if (!this.online || !await renewLease()) return;
+      const files = page.files.filter(file => {
+        if (planned.has(file.id) || !isUnseen(file, profile)) return false;
+        planned.add(file.id);
+        return true;
+      });
+      // Deletions can shift historical listing pages. Scan again from the advanced catch-up cursor.
+      const rescan = !isDriveReady(profile) && page.removed;
+      feed = { token: page.nextToken, scanPage: rescan ? '' : page.scanPage };
+      pages.push({ files, feed, more: page.more || rescan, scanFinished: scan && page.scanPage === undefined });
+      if (rescan || !page.more) return pages;
+    }
+  }
+
+  private async readFiles(token: string, files: DriveFile[], renewLease: () => Promise<boolean>, transfer: DriveTransfer) {
     const batches: Batch[] = [];
     const archives: string[] = [];
+    const ids: string[] = [];
     let missing = false;
     // Bound network concurrency while catching up on a long offline session.
     for (let start = 0; start < files.length; start += 10) {
@@ -528,26 +590,60 @@ export class DriveSync {
       const group = files.slice(start, start + 10);
       const results = await Promise.all(group.map(async file => {
         try {
+          const bytes = await downloadDriveBytes(token, file.id, received => transfer.receive(file.id, received));
+          transfer.finishFile(file.id);
           return isArchiveFile(file)
-            ? { archive: file.id, batches: await readArchive(await downloadDriveBytes(token, file.id)) }
-            : { batches: [parseDriveBatch(await downloadStateFile(token, file.id), file.name)] };
+            ? { id: file.id, archive: file.id, batches: await readArchive(bytes) }
+            : { id: file.id, batches: [parseDriveBatch(new TextDecoder().decode(bytes), file.name)] };
         } catch (error) {
           // Compression can replace a file between listing and downloading it.
           if (!(error instanceof DriveError && error.status === 404)) throw error;
+          transfer.skip(file.id);
           return null;
         }
       }));
       for (const result of results) {
         if (!result) { missing = true; continue; }
+        ids.push(result.id);
         if (result.archive) archives.push(result.archive);
         for (const batch of result.batches) batches.push(batch);
       }
       if (!this.online || !await renewLease()) return;
     }
-    return { batches, archives, missing };
+    if (!missing) transfer.publish();
+    return { batches, archives, ids, missing };
   }
 
-  private async pullChanges(token: string, trigger: Pull) {
+  private async readPullPage(token: string, files: DriveFile[], profile: Profile, renewLease: () => Promise<boolean>,
+    transfer: DriveTransfer, report: ReportProgress) {
+    const unseen = files.filter(file => {
+      if (isUnseen(file, profile)) return true;
+      transfer.skip(file.id);
+      return false;
+    });
+    const read = await this.readFiles(token, unseen, renewLease, transfer);
+    if (!read) return;
+    const knownArchives = new Set(read.archives);
+    for (let retry = 0, missing = read.missing; missing; retry++) {
+      if (!this.online) return;
+      if (retry === 3) throw new Error('Drive archives changed during sync');
+      report({ phase: 'discovering' });
+      const available = await listArchives(token, this.id);
+      if (!this.online || !await renewLease()) return;
+      const replacementFiles = [...new Map(available.map(file => [file.id, file])).values()]
+        .filter(file => !knownArchives.has(file.id) && isUnseen(file, profile));
+      transfer.add(replacementFiles);
+      const replacements = await this.readFiles(token, replacementFiles, renewLease, transfer);
+      if (!replacements) return;
+      for (const id of replacements.archives) knownArchives.add(id);
+      for (const id of replacements.ids) read.ids.push(id);
+      for (const batch of replacements.batches) read.batches.push(batch);
+      missing = replacements.missing;
+    }
+    return { ...read, archives: knownArchives };
+  }
+
+  private async pullChanges(token: string, trigger: Pull, report: ReportProgress) {
     const now = Date.now();
     let deferUntil = 0;
     let claimed = false;
@@ -581,14 +677,6 @@ export class DriveSync {
         const start = await getStartPageToken(token);
         profile = await this.store(this.id, p => { p.feed = { token: start, scanPage: '' }; });
       }
-      if (!profile.seeded && this.online) {
-        const snapshot = JSON.parse(await downloadStateFile(token, this.id).catch(error => {
-          if (isDriveFileUnavailable(error)) throw new DriveLibraryUnavailable();
-          throw error;
-        }));
-        profile = await this.store(this.id, p => seedProfile(p, snapshot));
-        this.publish(profile);
-      }
       const renewLease = async () => {
         if ((profile.pullLease?.until ?? 0) - Date.now() < pullLeaseDuration / 2) {
           profile = await this.store(this.id, p => {
@@ -597,55 +685,61 @@ export class DriveSync {
         }
         return profile.pullLease?.owner === this.owner;
       };
+      const stateFile = <T>(request: Promise<T>) => request.catch(error => {
+        if (isDriveFileUnavailable(error)) throw new DriveLibraryUnavailable();
+        throw error;
+      });
+      const transfer = new DriveTransfer(report);
       while (profile.feed && this.online) {
-        const { token: cursor, scanPage } = profile.feed;
-        const scan = scanPage !== undefined;
-        const page = scan
-          ? await listBatchPage(token, this.id, scanPage).then(({ files, nextPageToken }) => ({
-            files, nextToken: cursor, scanPage: nextPageToken || undefined, more: true, removed: false,
-          }))
-          : { ...await listChangePage(token, this.id, cursor), scanPage: undefined };
-        const unseen = [...new Map(page.files.map(file => [file.id, file])).values()].filter(file => isArchiveFile(file)
-          ? !Object.hasOwn(profile.appliedArchives ?? {}, file.id) : !Object.hasOwn(profile.applied, file.name));
-        const read = await this.readFiles(token, unseen, renewLease);
-        if (!read) return 0;
-        const knownArchives = new Set(read.archives);
-        for (let retry = 0, missing = read.missing; missing; retry++) {
-          if (!this.online) return 0;
-          if (retry === 3) throw new Error('Drive archives changed during sync');
-          const available = await listArchives(token, this.id);
-          const replacements = await this.readFiles(token, available.filter(file =>
-            !knownArchives.has(file.id) && !Object.hasOwn(profile.appliedArchives ?? {}, file.id)), renewLease);
-          if (!replacements) return 0;
-          for (const id of replacements.archives) knownArchives.add(id);
-          for (const batch of replacements.batches) read.batches.push(batch);
-          missing = replacements.missing;
+        const snapshot = !profile.seeded ? { id: this.id, size: await stateFile(getStateFileSize(token, this.id)) } : undefined;
+        // Discover the batch up front. Keep advancing the saved cursor only after each page commits.
+        const pages = await this.planPull(token, profile, renewLease);
+        if (!pages || !this.online) break;
+        const files: Pick<DriveFile, 'id' | 'size'>[] = pages.flatMap(page => page.files);
+        if (snapshot) files.push(snapshot);
+        transfer.add(files);
+        if (snapshot) {
+          const text = await stateFile(downloadStateFile(token, snapshot.id, bytes => transfer.receive(snapshot.id, bytes)));
+          transfer.finishFile(snapshot.id);
+          const state = JSON.parse(text);
+          if (!this.online || !await renewLease()) break;
+          profile = await this.store(this.id, p => {
+            if (p.pullLease?.owner === this.owner && this.online) return seedProfile(p, state);
+          });
+          if (profile.pullLease?.owner !== this.owner || !this.online) break;
+          transfer.commit([snapshot.id]);
+          this.publish(profile);
         }
-        if (!this.online) break;
-        // Deletions can shift historical listing pages. Scan again from the advanced catch-up cursor.
-        const rescan = !this.ready && page.removed;
-        const more = page.more || rescan || (!this.ready && read.missing && page.nextToken !== cursor);
-        let committed = false;
-        profile = await this.store(this.id, p => {
-          if (p.pullLease?.owner !== this.owner || !this.online) return;
-          for (const batch of read.batches) applyBatch(p, batch);
-          for (const id of knownArchives) (p.appliedArchives ??= {})[id] = true;
-          // Compact checkpoints already queued by older versions of the app.
-          if (scan && page.scanPage === undefined) coalescePlaybackCheckpoints(p);
-          p.feed = { token: page.nextToken, scanPage: rescan ? '' : page.scanPage };
-          if (!more) {
-            // Commit readiness with the terminal cursor, including an empty terminal page.
-            p.initialPullComplete = true;
-            p.lastPull = now;
-          }
-          committed = true;
-        });
-        if (committed) {
+        for (const page of pages) {
+          const read = await this.readPullPage(token, page.files, profile, renewLease, transfer, report);
+          if (!read || !this.online) return 0;
+          const more = page.more || (!this.ready && read.missing && page.feed.token !== profile.feed?.token);
+          let committed = false;
+          profile = await this.store(this.id, p => {
+            if (p.pullLease?.owner !== this.owner || !this.online) return;
+            for (const batch of read.batches) applyBatch(p, batch);
+            for (const id of read.archives) (p.appliedArchives ??= {})[id] = true;
+            // Compact checkpoints already queued by older versions of the app.
+            if (page.scanFinished) coalescePlaybackCheckpoints(p);
+            p.feed = page.feed;
+            if (!more) {
+              // Commit readiness with the terminal cursor, including an empty terminal page.
+              p.initialPullComplete = true;
+              p.lastPull = now;
+            }
+            committed = true;
+          });
+          if (!committed) return 0;
+          transfer.commit(read.ids);
           // An initialized player should only receive the settled result of the pull.
           if (!this.ready || !more) this.publish(profile, !more);
-          if (!more && !this.stopped) this.channel?.postMessage('pull');
+          if (!more) {
+            if (!this.stopped) this.channel?.postMessage('pull');
+            return 0;
+          }
+          if (profile.pullLease?.owner !== this.owner) return 0;
         }
-        if (!more || profile.pullLease?.owner !== this.owner) break;
+        report({ phase: 'discovering' });
       }
     } catch (error) {
       if (!(error instanceof DriveLibraryUnavailable) && !(error instanceof DriveError && error.status === 401)) {

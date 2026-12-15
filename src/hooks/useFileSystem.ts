@@ -5,6 +5,7 @@ import { normalizeState } from '../services/playbackQueue';
 import type { StateSnapshot } from '../services/playbackQueue';
 import { DriveSync } from '../services/driveSync';
 import type { ResumePoint, SyncNetwork, SyncStatus } from '../services/driveSync';
+import type { DriveSyncProgress } from '../services/driveSyncProgress';
 import { defaultCompression } from '../services/driveArchive';
 import type { CompressionProgress, CompressionSchedule } from '../services/driveArchive';
 import { accessProfile } from '../services/profileStore';
@@ -76,7 +77,7 @@ export function useFileSystem(network: SyncNetwork) {
   const [storageMode, setStorageMode] = useState<StorageMode | null>(() => localStorage.getItem('storageMode') as StorageMode | null);
   const [driveFileId, setDriveFileId] = useState(() => localStorage.getItem('driveFileId'));
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('Saved on this device');
-  const [syncProgressId, setSyncProgressId] = useState<string | null>(null);
+  const [syncProgress, setSyncProgress] = useState<{ id: string; progress: DriveSyncProgress } | null>(null);
   const [compression, setCompression] = useState(defaultCompression);
   const [compressionProgress, setCompressionProgress] = useState<CompressionProgress | null>(null);
   const [remoteSession, setRemoteSession] = useState<ResumePoint | null>(null);
@@ -150,7 +151,7 @@ export function useFileSystem(network: SyncNetwork) {
         setStorageError(current => current === driveCacheError ? null : current);
       },
       remote: setRemoteSession, status: setSyncStatus,
-      progress: visible => setSyncProgressId(visible ? driveFileId : null),
+      progress: progress => setSyncProgress(progress && { id: driveFileId, progress }),
       compression: setCompression, compressionProgress: setCompressionProgress,
       expired: () => {
         localStorage.removeItem('driveAccessToken');
@@ -420,8 +421,8 @@ export function useFileSystem(network: SyncNetwork) {
     driveFileId,
     driveReady: driveFileId !== null && readyDriveId === driveFileId,
     syncStatus,
-    showDriveSyncProgress: storageMode === 'google-drive' && network !== 'offline'
-      && syncProgressId !== null && syncProgressId === driveFileId,
+    driveSyncProgress: storageMode === 'google-drive' && network !== 'offline'
+      && syncProgress?.id === driveFileId ? syncProgress.progress : null,
     compression,
     compressionProgress,
     setCompressionSchedule,

@@ -23,9 +23,11 @@ export function isDriveFileUnavailable(error: unknown) {
     && ['appNotAuthorizedToFile', 'insufficientFilePermissions', 'insufficientPermissions'].includes(error.reason ?? '')));
 }
 
-async function driveFetch(accessToken: string, url: string, options?: RequestInit): Promise<string>;
-async function driveFetch(accessToken: string, url: string, options: RequestInit, binary: true): Promise<ArrayBuffer>;
-async function driveFetch(accessToken: string, url: string, options: RequestInit = {}, binary = false) {
+type DownloadBytes = (bytes: number) => void;
+
+async function driveFetch(accessToken: string, url: string, options?: RequestInit, binary?: false, onBytes?: DownloadBytes): Promise<string>;
+async function driveFetch(accessToken: string, url: string, options: RequestInit, binary: true, onBytes?: DownloadBytes): Promise<ArrayBuffer>;
+async function driveFetch(accessToken: string, url: string, options: RequestInit = {}, binary = false, onBytes?: DownloadBytes) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), requestTimeout);
   try {
@@ -39,7 +41,13 @@ async function driveFetch(accessToken: string, url: string, options: RequestInit
       const details = response.status === 403 ? await response.json().catch(() => null) : null;
       throw new DriveError(response.status, retryAt || 0, details?.error?.errors?.[0]?.reason);
     }
-    return binary ? await response.arrayBuffer() : await response.text();
+    const body = onBytes && response.body ? new Response(response.body.pipeThrough(new TransformStream<Uint8Array>({
+      transform(chunk, stream) {
+        onBytes(chunk.byteLength);
+        stream.enqueue(chunk);
+      },
+    }))) : response;
+    return binary ? await body.arrayBuffer() : await body.text();
   } finally {
     clearTimeout(timer);
   }
@@ -74,12 +82,17 @@ export async function searchStateFile(token: string, expected?: string | null) {
   return (expected ? files.find(file => file.id === expected) : files[0])?.id ?? null;
 }
 
-export function downloadStateFile(token: string, fileId: string) {
-  return driveFetch(token, `${filesUrl}/${encodeURIComponent(fileId)}?alt=media`);
+export async function getStateFileSize(token: string, fileId: string): Promise<string | undefined> {
+  const { size } = JSON.parse(await driveFetch(token, `${filesUrl}/${encodeURIComponent(fileId)}?fields=size`));
+  return size;
 }
 
-export function downloadDriveBytes(token: string, fileId: string) {
-  return driveFetch(token, `${filesUrl}/${encodeURIComponent(fileId)}?alt=media`, {}, true);
+export function downloadStateFile(token: string, fileId: string, onBytes?: DownloadBytes) {
+  return driveFetch(token, `${filesUrl}/${encodeURIComponent(fileId)}?alt=media`, {}, false, onBytes);
+}
+
+export function downloadDriveBytes(token: string, fileId: string, onBytes?: DownloadBytes) {
+  return driveFetch(token, `${filesUrl}/${encodeURIComponent(fileId)}?alt=media`, {}, true, onBytes);
 }
 
 async function createFile(token: string, metadata: object, content: string | Blob): Promise<string> {
@@ -138,7 +151,7 @@ interface ChangePage {
 export async function listChangePage(token: string, profileId: string, pageToken: string) {
   const params = new URLSearchParams({
     spaces: 'appDataFolder', pageToken, pageSize: '50',
-    fields: 'nextPageToken,newStartPageToken,changes(removed,file(id,name,trashed,appProperties))',
+    fields: 'nextPageToken,newStartPageToken,changes(removed,file(id,name,size,trashed,appProperties))',
   });
   const page: ChangePage = JSON.parse(await driveFetch(token, `${changesUrl}?${params}`));
   const files = page.changes.flatMap(({ removed, file }) =>
