@@ -6,7 +6,7 @@ import type { StateSnapshot } from '../services/playbackQueue';
 import { DriveSync } from '../services/driveSync';
 import type { ResumePoint, SyncNetwork, SyncStatus } from '../services/driveSync';
 import { defaultCompression } from '../services/driveArchive';
-import type { CompressionProgress, CompressionSchedule, WorkProgress } from '../services/driveArchive';
+import type { CompressionProgress, CompressionSchedule } from '../services/driveArchive';
 import { accessProfile } from '../services/profileStore';
 import { seedProfile } from '../services/profileChanges';
 import type { StateUpdate } from '../services/profileChanges';
@@ -76,7 +76,7 @@ export function useFileSystem(network: SyncNetwork) {
   const [storageMode, setStorageMode] = useState<StorageMode | null>(() => localStorage.getItem('storageMode') as StorageMode | null);
   const [driveFileId, setDriveFileId] = useState(() => localStorage.getItem('driveFileId'));
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('Saved on this device');
-  const [syncProgress, setSyncProgress] = useState<WorkProgress | null>(null);
+  const [syncProgressId, setSyncProgressId] = useState<string | null>(null);
   const [compression, setCompression] = useState(defaultCompression);
   const [compressionProgress, setCompressionProgress] = useState<CompressionProgress | null>(null);
   const [remoteSession, setRemoteSession] = useState<ResumePoint | null>(null);
@@ -135,7 +135,6 @@ export function useFileSystem(network: SyncNetwork) {
   }, []);
   useEffect(() => {
     if (storageMode !== 'google-drive' || !driveFileId) return;
-    setSyncProgress(null);
     setCompressionProgress(null);
     setCompression(defaultCompression);
     let device = localStorage.getItem('driveDeviceId');
@@ -151,7 +150,8 @@ export function useFileSystem(network: SyncNetwork) {
         setStorageError(current => current === driveCacheError ? null : current);
       },
       remote: setRemoteSession, status: setSyncStatus,
-      progress: setSyncProgress, compression: setCompression, compressionProgress: setCompressionProgress,
+      progress: visible => setSyncProgressId(visible ? driveFileId : null),
+      compression: setCompression, compressionProgress: setCompressionProgress,
       expired: () => {
         localStorage.removeItem('driveAccessToken');
       },
@@ -420,7 +420,8 @@ export function useFileSystem(network: SyncNetwork) {
     driveFileId,
     driveReady: driveFileId !== null && readyDriveId === driveFileId,
     syncStatus,
-    syncProgress,
+    showDriveSyncProgress: storageMode === 'google-drive' && network !== 'offline'
+      && syncProgressId !== null && syncProgressId === driveFileId,
     compression,
     compressionProgress,
     setCompressionSchedule,

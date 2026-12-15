@@ -94,9 +94,10 @@ function deviceStore(beforeCommit) {
 }
 
 function syncSession(t, store, token, device, renew) {
-  const events = {};
-  const listeners = Object.fromEntries(['status', 'expired', 'remote', 'progress', 'compression', 'compressionProgress']
+  const events = { progress: [] };
+  const listeners = Object.fromEntries(['status', 'expired', 'remote', 'compression', 'compressionProgress']
     .map(k => [k, v => { events[k] = v; }]));
+  listeners.progress = visible => events.progress.push(visible);
   listeners.state = (state, ready) => {
     events.state = state;
     events.ready = ready;
@@ -559,6 +560,110 @@ function useClock(t) {
     t.mock.timers.tick(ms);
     await new Promise(resolve => setImmediate(resolve));
   };
+}
+
+test('a slow Drive run shows one progress bar through authorization, download, apply, and upload', async t => {
+  const tick = useClock(t);
+  const renew = Promise.withResolvers();
+  const download = Promise.withResolvers();
+  const apply = Promise.withResolvers();
+  const upload = Promise.withResolvers();
+  const snapshot = newProfile().state;
+  let stage;
+  const store = deviceStore(async profile => {
+    if (stage === 'download' && profile.seeded) {
+      stage = 'apply';
+      await apply.promise;
+    }
+  });
+  await store('library', p => { recordEdit(p, position(20), 'phone', true); });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const route = new URL(url);
+    if (init.method === 'POST') {
+      stage = 'upload';
+      return upload.promise;
+    }
+    if (route.pathname.endsWith('/generateIds')) return Response.json({ ids: ['reserved'] });
+    if (route.pathname.endsWith('/startPageToken')) return Response.json({ startPageToken: 'start' });
+    if (route.pathname.endsWith('/files/library')) {
+      stage = 'download';
+      return download.promise;
+    }
+    if (route.pathname.endsWith('/changes')) return Response.json({ changes: [], newStartPageToken: 'end' });
+    return Response.json({ files: route.searchParams.get('q').includes('podcast_state.json') ? [{ id: 'library' }] : [] });
+  });
+  const { engine, events } = syncSession(t, store, null, 'phone', () => renew.promise);
+  await engine.restore();
+  await tick();
+  assert.equal(events.status, 'Syncing');
+  await tick(4999);
+  assert.deepEqual(events.progress, []);
+  await tick(1);
+  assert.deepEqual(events.progress, [true]);
+  renew.resolve('valid');
+  await tick();
+  assert.equal(stage, 'download');
+  assert.deepEqual(events.progress, [true]);
+  download.resolve(Response.json(snapshot));
+  await tick();
+  assert.equal(stage, 'apply');
+  assert.deepEqual(events.progress, [true]);
+  apply.resolve();
+  await tick();
+  assert.equal(stage, 'upload');
+  assert.equal(events.ready, true);
+  assert.deepEqual(events.progress, [true]);
+  upload.resolve(Response.json({ id: 'reserved' }));
+  await tick();
+  assert.deepEqual(events.progress, [true, false]);
+  assert.equal(events.status, 'Synced');
+});
+
+for (const outcome of ['fast completion', 'failure', 'offline', 'profile change']) {
+  test(`Drive progress is cleared on ${outcome}`, async t => {
+    const tick = useClock(t);
+    const store = deviceStore();
+    await store('library', p => Object.assign(seedProfile(p, {}), { feed: { token: 'start' }, initialPullComplete: true }));
+    const initial = Promise.withResolvers();
+    const retry = Promise.withResolvers();
+    const success = () => Response.json({ changes: [], newStartPageToken: 'end' });
+    const fetch = t.mock.method(globalThis, 'fetch', () => fetch.mock.callCount() === 0 ? initial.promise : retry.promise);
+    const { engine, events } = syncSession(t, store, 'valid', 'phone');
+    await engine.restore();
+    await tick();
+    if (outcome === 'fast completion') {
+      await tick(4999);
+      initial.resolve(success());
+      await tick();
+      await tick(5000);
+      assert.deepEqual(events.progress, []);
+      assert.equal(events.status, 'Synced');
+      return;
+    }
+    await tick(5000);
+    assert.deepEqual(events.progress, [true]);
+    if (outcome === 'failure') initial.resolve(new Response(null, { status: 500 }));
+    if (outcome === 'offline') engine.setEnvironment('offline', true, false);
+    if (outcome === 'profile change') engine.stop();
+    await tick();
+    assert.deepEqual(events.progress, [true, false]);
+    initial.resolve(success());
+    await tick();
+    if (outcome === 'failure') {
+      await tick(2000);
+      assert.equal(fetch.mock.callCount(), 2);
+      await tick(4999);
+      assert.deepEqual(events.progress, [true, false]);
+      await tick(1);
+      assert.deepEqual(events.progress, [true, false, true]);
+      retry.resolve(success());
+      await tick();
+      assert.deepEqual(events.progress, [true, false, true, false]);
+    } else {
+      await tick(5000);
+      assert.deepEqual(events.progress, [true, false]);
+    }
+  });
 }
 
 test('only visible paused Wi-Fi tabs poll, with one shared check per interval', async t => {

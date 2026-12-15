@@ -8,11 +8,12 @@ import {
 } from './driveService.ts';
 import type { DriveFile } from './driveService.ts';
 import { compressDrive, compressionIntervals, defaultCompression, parseDriveBatch, readArchive } from './driveArchive.ts';
-import type { CompressionCleanup, CompressionProgress, CompressionResult, CompressionSchedule, CompressionSettings, WorkProgress } from './driveArchive.ts';
+import type { CompressionCleanup, CompressionProgress, CompressionResult, CompressionSchedule, CompressionSettings } from './driveArchive.ts';
 
 const pollInterval = 15_000;
 const pullLeaseDuration = 120_000;
 const eventOverlap = 500;
+const progressDelay = 5000;
 
 export type SyncNetwork = 'offline' | 'unmetered' | 'limited';
 type DriveBlock = 'Reconnect Google Drive' | 'Drive library unavailable';
@@ -29,7 +30,7 @@ interface Events {
   status: (status: SyncStatus) => void;
   remote: (point: ResumePoint | null) => void;
   expired: () => void;
-  progress?: (progress: WorkProgress | null) => void;
+  progress?: (visible: boolean) => void;
   compression?: (settings: CompressionSettings) => void;
   compressionProgress?: (progress: CompressionProgress | null) => void;
   renew?: (rejectedToken: string | null) => Promise<string | undefined>;
@@ -70,6 +71,8 @@ export class DriveSync {
   private timer?: ReturnType<typeof setTimeout>;
   private wakeAt = Infinity;
   private pollTimer?: ReturnType<typeof setTimeout>;
+  private progressTimer?: ReturnType<typeof setTimeout>;
+  private progressVisible = false;
   private retryDelay = 2000;
   private retryAt = 0;
   private owner = crypto.randomUUID();
@@ -141,6 +144,7 @@ export class DriveSync {
     if (!this.online) {
       clearTimeout(this.timer);
       this.wakeAt = Infinity;
+      this.clearProgress();
       this.events.status(this.blocked ?? 'Saved on this device');
       return;
     }
@@ -179,6 +183,7 @@ export class DriveSync {
   }
 
   setToken(token: string) {
+    this.clearProgress();
     this.credentials++;
     this.token = token;
     this.rejectedToken = null;
@@ -198,7 +203,17 @@ export class DriveSync {
     this.stopped = true;
     clearTimeout(this.timer);
     clearTimeout(this.pollTimer);
+    this.clearProgress();
     this.channel?.close();
+  }
+
+  private clearProgress() {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = undefined;
+    if (this.progressVisible) {
+      this.progressVisible = false;
+      this.events.progress?.(false);
+    }
   }
 
   private get online() {
@@ -265,11 +280,15 @@ export class DriveSync {
     let token = this.token;
     this.running = true;
     this.workRequested = false;
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined;
+      this.progressVisible = true;
+      this.events.progress?.(true);
+    }, progressDelay);
     let nextWake = Infinity;
     try {
       if (!token) {
         this.events.status('Syncing');
-        this.events.progress?.({ label: 'Connecting to Google Drive' });
         const candidate = await this.events.renew?.(this.rejectedToken);
         if (this.stopped || credentials !== this.credentials) return;
         if (!candidate || candidate === this.rejectedToken) {
@@ -299,7 +318,6 @@ export class DriveSync {
         if (pull || !isDriveReady(profile)) {
           this.events.status('Syncing');
           this.pulling = true;
-          this.events.progress?.({ label: 'Checking Google Drive' });
           try {
             const deferUntil = await this.pullChanges(token, pull ?? 'event');
             synced = !deferUntil;
@@ -333,7 +351,6 @@ export class DriveSync {
 
         if (!this.nextUpload(profile, Date.now())) break;
         this.events.status('Syncing');
-        this.events.progress?.({ label: 'Uploading local changes' });
         // Give a foreground pull a turn even when playback keeps adding checkpoints.
         profile = await this.uploadNext(token);
         if (nextWake !== Infinity && this.pull) break;
@@ -345,7 +362,7 @@ export class DriveSync {
       }
       if (!profile.pending.some(entry => entry.due !== undefined)) this.catchUp = false;
       if (credentials !== this.credentials) return;
-      if (!this.stopped) this.events.progress?.(null);
+      this.clearProgress();
       if (synced && !this.pull && this.online && isDriveReady(profile)) {
         await this.maybeCompress(token, profile, credentials);
       }
@@ -378,7 +395,7 @@ export class DriveSync {
         nextWake = this.retryAt;
       }
     } finally {
-      if (!this.stopped) this.events.progress?.(null);
+      this.clearProgress();
       this.running = false;
       if (this.workRequested || (nextWake === Infinity && this.pull)) nextWake = Date.now();
       if (nextWake !== Infinity && this.online && !this.blocked) this.schedule(nextWake);
@@ -505,7 +522,6 @@ export class DriveSync {
     const batches: Batch[] = [];
     const archives: string[] = [];
     let missing = false;
-    if (files.length) this.events.progress?.({ label: 'Downloading Drive files', completed: 0, total: files.length });
     // Bound network concurrency while catching up on a long offline session.
     for (let start = 0; start < files.length; start += 10) {
       if (!this.online) return;
@@ -527,7 +543,6 @@ export class DriveSync {
         for (const batch of result.batches) batches.push(batch);
       }
       if (!this.online || !await renewLease()) return;
-      this.events.progress?.({ label: 'Downloading Drive files', completed: start + group.length, total: files.length });
     }
     return { batches, archives, missing };
   }
@@ -567,7 +582,6 @@ export class DriveSync {
         profile = await this.store(this.id, p => { p.feed = { token: start, scanPage: '' }; });
       }
       if (!profile.seeded && this.online) {
-        this.events.progress?.({ label: 'Downloading library backup', completed: 0, total: 1 });
         const snapshot = JSON.parse(await downloadStateFile(token, this.id).catch(error => {
           if (isDriveFileUnavailable(error)) throw new DriveLibraryUnavailable();
           throw error;
@@ -586,7 +600,6 @@ export class DriveSync {
       while (profile.feed && this.online) {
         const { token: cursor, scanPage } = profile.feed;
         const scan = scanPage !== undefined;
-        this.events.progress?.({ label: scan ? 'Finding stored Drive files' : 'Checking for Drive changes' });
         const page = scan
           ? await listBatchPage(token, this.id, scanPage).then(({ files, nextPageToken }) => ({
             files, nextToken: cursor, scanPage: nextPageToken || undefined, more: true, removed: false,
@@ -600,7 +613,6 @@ export class DriveSync {
         for (let retry = 0, missing = read.missing; missing; retry++) {
           if (!this.online) return 0;
           if (retry === 3) throw new Error('Drive archives changed during sync');
-          this.events.progress?.({ label: 'Finding replacement archives' });
           const available = await listArchives(token, this.id);
           const replacements = await this.readFiles(token, available.filter(file =>
             !knownArchives.has(file.id) && !Object.hasOwn(profile.appliedArchives ?? {}, file.id)), renewLease);
@@ -613,7 +625,6 @@ export class DriveSync {
         // Deletions can shift historical listing pages. Scan again from the advanced catch-up cursor.
         const rescan = !this.ready && page.removed;
         const more = page.more || rescan || (!this.ready && read.missing && page.nextToken !== cursor);
-        this.events.progress?.({ label: more ? 'Applying Drive changes' : 'Finalizing Drive sync' });
         let committed = false;
         profile = await this.store(this.id, p => {
           if (p.pullLease?.owner !== this.owner || !this.online) return;
