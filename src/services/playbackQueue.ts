@@ -10,7 +10,7 @@ export function orderedQueue(queue: EpisodeQueue): Episode[] {
 }
 
 export function nextEpisode(queue: EpisodeQueue): Episode | null {
-  return orderedQueue(queue)[0] ?? null;
+  return queue.primary[0] ?? queue.secondary[0] ?? null;
 }
 
 export function removeQueuedEpisode(queue: EpisodeQueue, id: string): EpisodeQueue {

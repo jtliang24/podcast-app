@@ -75,7 +75,7 @@ test('an older native selection cannot undo a Drive queue edit, cleared session 
   assert.equal(profile.pending[0].batch.time, 200);
   applyBatch(profile, remote.pending[0].batch);
   assert.deepEqual(profile.state, remote.state);
-  assert.equal(androidPlaybackOpen(profile.state, versionTime(profile.versions, 'lastPlayingEpisode')).updated, 300);
+  assert.equal(androidPlaybackOpen(profile.state, false, versionTime(profile.versions, 'lastPlayingEpisode')).updated, 300);
   recordEdit(profile, reconcile(oldSnapshot), 'phone', true, 901, false, 200);
   assert.deepEqual(profile.state, remote.state);
   assert.equal(profile.pending.length, 1);
@@ -155,9 +155,14 @@ test('each track carries its own podcast speed', () => {
     queue: { primary: [overridden], secondary: [global, third] }, lastPlayingEpisode: global,
   };
   assert.deepEqual(androidPlaybackQueue(state).map(track => track.playbackSpeed), [2, 1.5, 1.5]);
-  assert.equal(androidPlaybackOpen(state).track?.playbackSpeed, 1.5);
+  assert.equal(androidPlaybackOpen(state, false).track?.playbackSpeed, 1.5);
   assert.deepEqual(androidPlaybackQueue({ ...INITIAL_STATE, queue: { primary: [overridden], secondary: [] } })
     .map(track => track.playbackSpeed), [1]);
+});
+
+test('opening the playback service sends the device cleanup preference', () => {
+  assert.equal(androidPlaybackOpen({ ...INITIAL_STATE, autoRemoveFinishedDownloads: true }, false).autoRemoveFinishedDownloads, false);
+  assert.equal(androidPlaybackOpen({ ...INITIAL_STATE, autoRemoveFinishedDownloads: false }, true).autoRemoveFinishedDownloads, true);
 });
 
 test('the service sleep timer maps to a stable SleepTimer', () => {

@@ -24,9 +24,9 @@ export function androidPlaybackQueue(state: AppState) {
   return orderedQueue(state.queue).map(episode => androidPlaybackTrack(state, episode));
 }
 
-export function androidPlaybackOpen(state: AppState, sessionUpdated?: number) {
+export function androidPlaybackOpen(state: AppState, autoRemoveFinishedDownloads: boolean, sessionUpdated?: number) {
   const point = resumePoint(state);
-  const { skipBackwardSeconds, skipForwardSeconds, autoRemoveFinishedDownloads } = getPreferences(state);
+  const { skipBackwardSeconds, skipForwardSeconds } = getPreferences(state);
   return {
     action: 'open' as const,
     track: point ? androidPlaybackTrack(state, point.episode, point.time) : undefined,

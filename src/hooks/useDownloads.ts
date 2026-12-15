@@ -1,10 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteDownload, downloadEpisode, getAllDownloadedEpisodes } from '../services/storageService';
 import { isAndroid } from '../services/android';
 import { pinExtras, unpinExtras, unpinExtrasExcept } from '../services/extrasCache';
+import {
+  automaticDownloadCandidates, downloadPreferencesKey, initializeDownloadPreferences, readDownloadPreferences, saveDownloadPreferences,
+} from '../services/downloadPreferences';
+import type { DownloadPreferences } from '../services/downloadPreferences';
+import { orderedQueue } from '../services/playbackQueue';
 import type { DownloadConnection } from '../services/android';
-import type { Preferences } from '../services/preferences';
-import type { Episode } from '../types';
+import type { AppState, Episode, EpisodeQueue } from '../types';
+
+export function useDownloadPreferences(ready: boolean, state: AppState) {
+  const [preferences, setPreferences] = useState(() => readDownloadPreferences(localStorage));
+
+  useEffect(() => {
+    if (ready && !preferences) setPreferences(initializeDownloadPreferences(localStorage, state, isAndroid));
+  }, [ready, preferences, state]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || event.key !== downloadPreferencesKey) return;
+      const saved = readDownloadPreferences(localStorage);
+      if (saved) setPreferences(saved);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  const updatePreferences = (change: Partial<DownloadPreferences>) => {
+    const saved = readDownloadPreferences(localStorage) ?? preferences;
+    if (!saved) return;
+    const next = { ...saved, ...change };
+    saveDownloadPreferences(localStorage, next);
+    setPreferences(next);
+  };
+
+  return { preferences, updatePreferences };
+}
 
 export function useDownloadStorage() {
   const [downloadsReady, setDownloadsReady] = useState(false);
@@ -121,14 +153,22 @@ interface DownloadRequest {
 interface DownloadPolicyOptions {
   connection: DownloadConnection | null;
   ready: boolean;
-  queue: Episode[];
-  preferences: Preferences;
+  playbackReady: boolean;
+  currentEpisode: Episode | null | undefined;
+  queue: EpisodeQueue;
+  preferences: DownloadPreferences | null;
   storage: ReturnType<typeof useDownloadStorage>;
   onError: (message: string | null) => void;
 }
 
-export function useDownloadPolicy({ connection, ready, queue, preferences, storage, onError }: DownloadPolicyOptions) {
-  const { cellularDownload, autoDownloadQueued } = preferences;
+export function useDownloadPolicy({ connection, ready, playbackReady, currentEpisode, queue, preferences, storage, onError }: DownloadPolicyOptions) {
+  const autoDownload = preferences?.autoDownload ?? 'off';
+  const candidates = useMemo(() => playbackReady ? automaticDownloadCandidates(autoDownload, currentEpisode, queue) : [],
+    [autoDownload, playbackReady, currentEpisode, queue]);
+  const fullQueue = useMemo(() => {
+    const upcoming = orderedQueue(queue);
+    return currentEpisode ? [currentEpisode, ...upcoming] : upcoming;
+  }, [currentEpisode, queue]);
   const { downloadsReady, downloadedEpisodes, downloadingIds, startDownload, finishedIds, forgetUnqueuedCompletions } = storage;
   const [visible, setVisible] = useState(document.visibilityState === 'visible');
   const [dialogClosures, setDialogClosures] = useState(0);
@@ -150,8 +190,8 @@ export function useDownloadPolicy({ connection, ready, queue, preferences, stora
 
   useEffect(() => { attempted.current.clear(); }, [connection]);
   useEffect(() => {
-    if (ready) forgetUnqueuedCompletions(queue);
-  }, [ready, queue, finishedIds, forgetUnqueuedCompletions]);
+    if (ready && playbackReady) forgetUnqueuedCompletions(fullQueue);
+  }, [ready, playbackReady, fullQueue, finishedIds, forgetUnqueuedCompletions]);
 
   const requestDownload = useCallback((episode: Episode) => {
     setPending(current => current ?? { episode, automatic: false });
@@ -167,10 +207,10 @@ export function useDownloadPolicy({ connection, ready, queue, preferences, stora
   }, [startDownload, onError]);
 
   const transport = connection?.transport;
-  const ask = transport === 'cellular' && cellularDownload === 'ask';
-  const blocked = transport === 'cellular' && cellularDownload === 'no';
+  const ask = transport === 'cellular' && preferences?.cellularDownload === 'ask';
+  const blocked = transport === 'cellular' && preferences?.cellularDownload === 'no';
   const pendingEligible = pending && (!pending.automatic || (
-    autoDownloadQueued && !finishedIds.has(pending.episode.id) && queue.some(episode => episode.id === pending.episode.id)
+    !finishedIds.has(pending.episode.id) && candidates.some(episode => episode.id === pending.episode.id)
   ));
   const confirmation = ready && downloadsReady && visible && ask && pendingEligible && pending.approvedOn !== connection
     ? pending.episode : null;
@@ -196,19 +236,19 @@ export function useDownloadPolicy({ connection, ready, queue, preferences, stora
       return;
     }
 
-    if (!autoDownloadQueued || denial || downloadingIds.size) return;
+    if (denial || downloadingIds.size || !candidates.length) return;
     if (ask && (!visible || document.querySelector('dialog:modal'))) return;
-    const next = queue.find(episode => !finishedIds.has(episode.id) && !attempted.current.has(episode.id) && !unavailable(episode));
+    const next = candidates.find(episode => !finishedIds.has(episode.id) && !attempted.current.has(episode.id) && !unavailable(episode));
     if (!next) return;
     const request = { episode: next, automatic: true };
     if (ask) setPending(current => current ?? request);
     else start(request);
-  }, [ready, downloadsReady, connection, transport, ask, blocked, pending, pendingEligible, autoDownloadQueued,
-    visible, dialogClosures, queue, downloadingIds, downloadedEpisodes, finishedIds, start, onError]);
+  }, [ready, downloadsReady, connection, transport, ask, blocked, pending, pendingEligible,
+    visible, dialogClosures, candidates, downloadingIds, downloadedEpisodes, finishedIds, start, onError]);
 
   const answerConfirmation = (allow: boolean) => {
     if (!pending || !confirmation || !connection) return;
-    if (!allow && queue.some(episode => episode.id === pending.episode.id)) {
+    if (!allow && fullQueue.some(episode => episode.id === pending.episode.id)) {
       attempted.current.add(pending.episode.id);
     }
     // Recheck the policy before starting, including any connection or settings change since the prompt opened.

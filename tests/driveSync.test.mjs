@@ -57,26 +57,42 @@ test('an initial offline edit overlays the legacy snapshot once', () => {
   assert.equal(seedProfile(seeded, {}).pending.length, 1);
 });
 
-test('legacy and unsupported library preferences use the same defaults', () => {
-  const defaults = { cellularDownload: 'ask', autoDownloadQueued: true, autoRemoveFinishedDownloads: false, skipBackwardSeconds: 15, skipForwardSeconds: 30, playbackSpeed: 1 };
+test('unsupported playback preferences use the same defaults as missing preferences', () => {
+  const defaults = { skipBackwardSeconds: 15, skipForwardSeconds: 30, playbackSpeed: 1 };
   assert.deepEqual(getPreferences(newProfile().state), defaults);
-  const imported = newProfile(JSON.parse('{"cellularDownload":"wifi","autoDownloadQueued":"off","autoRemoveFinishedDownloads":"true","skipBackwardSeconds":20,"skipForwardSeconds":"60"}'));
+  const imported = newProfile(JSON.parse('{"skipBackwardSeconds":20,"skipForwardSeconds":"60"}'));
   assert.deepEqual(getPreferences(imported.state), defaults);
 });
 
-test('different preferences merge independently and survive a JSON round trip', () => {
+test('playback preferences merge independently and new changes omit legacy download preferences', () => {
   const phone = newProfile();
   const desktop = newProfile();
   recordEdit(phone, state => ({ ...state, cellularDownload: 'no', skipForwardSeconds: 60 }), 'phone', false, 30);
   recordEdit(desktop, state => ({ ...state, autoDownloadQueued: false, autoRemoveFinishedDownloads: true, skipBackwardSeconds: 10 }), 'desktop', false, 10);
+  assert.deepEqual(phone.pending[0].batch.changes, [{ field: 'skipForwardSeconds', value: 60 }]);
+  assert.deepEqual(desktop.pending[0].batch.changes, [{ field: 'skipBackwardSeconds', value: 10 }]);
   const exchange = (from, to) => applyBatch(to, JSON.parse(JSON.stringify(from.pending[0].batch)));
   exchange(phone, desktop);
   exchange(desktop, phone);
-  const expected = { cellularDownload: 'no', autoDownloadQueued: false, autoRemoveFinishedDownloads: true, skipBackwardSeconds: 10, skipForwardSeconds: 60, playbackSpeed: 1 };
+  const expected = { skipBackwardSeconds: 10, skipForwardSeconds: 60, playbackSpeed: 1 };
   assert.deepEqual(getPreferences(phone.state), expected);
   assert.deepEqual(getPreferences(desktop.state), expected);
   const reopened = newProfile(JSON.parse(JSON.stringify(phone.state)));
   assert.deepEqual(getPreferences(reopened.state), expected);
+});
+
+test('legacy Drive records remain readable for download preference migration', () => {
+  const profile = newProfile({ autoDownloadQueued: true, cellularDownload: 'yes' });
+  applyBatch(profile, {
+    id: 'old-download-preferences', device: 'old-client', time: 100, changes: [
+      { field: 'autoDownloadQueued', value: false },
+      { field: 'cellularDownload', value: 'no' },
+      { field: 'autoRemoveFinishedDownloads', value: true },
+    ],
+  });
+  assert.equal(profile.state.autoDownloadQueued, false);
+  assert.equal(profile.state.cellularDownload, 'no');
+  assert.equal(profile.state.autoRemoveFinishedDownloads, true);
 });
 
 // A transaction commits a structured clone, like IndexedDB. Each device has its own store.
@@ -201,7 +217,7 @@ test('the first playback state waits for all historical pages and the empty term
   commitTerminal.resolve();
   await until(() => tab.events.ready && peer.events.ready);
   for (const { events } of [tab, peer]) {
-    const open = androidPlaybackOpen(events.firstReadyState);
+    const open = androidPlaybackOpen(events.firstReadyState, false);
     assert.equal(open.track.episode.id, ep.id);
     assert.equal(open.track.time, 47);
     assert.equal(open.updated, 47);
@@ -854,7 +870,7 @@ test('a delayed metadata batch resolves the latest session through an intentiona
 test('an incomplete cache resumes from its saved cursor and uploads pending edits after the terminal commit', async t => {
   const tick = useClock(t);
   const store = deviceStore();
-  await store('library', p => recordEdit(p, state => ({ ...state, autoDownloadQueued: true }), 'desktop', true, 40));
+  await store('library', p => recordEdit(p, state => ({ ...state, skipBackwardSeconds: 10 }), 'desktop', true, 40));
   const remote = newProfile({});
   recordEdit(remote, position(55), 'phone', true, 51);
   recordEdit(remote, position(13), 'phone', true, 52);
@@ -931,8 +947,8 @@ test('an incomplete cache resumes from its saved cursor and uploads pending edit
   assert.equal(profile.initialPullComplete, true);
   assert.equal(resumePoint(second.events.firstReadyState).time, 13);
   assert.equal(profile.state.skipForwardSeconds, 60);
-  assert.equal(profile.state.autoDownloadQueued, true);
-  assert.deepEqual(uploads.map(batch => batch.changes), [[{ field: 'autoDownloadQueued', value: true }]]);
+  assert.equal(profile.state.skipBackwardSeconds, 10);
+  assert.deepEqual(uploads.map(batch => batch.changes), [[{ field: 'skipBackwardSeconds', value: 10 }]]);
   assert.equal(profile.pending.length, 0);
 });
 

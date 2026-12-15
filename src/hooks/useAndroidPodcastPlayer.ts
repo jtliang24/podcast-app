@@ -25,15 +25,15 @@ export function useAndroidPodcastPlayer({
   const [connectionError, setConnectionError] = useState(false);
   const [remoteOffer, setRemoteOffer] = useState<ResumePoint | null>(null);
   const [acknowledgedRevision, setAcknowledgedRevision] = useState(0);
-  const storage = useRef({ state, updateState, sessionUpdated });
+  const storage = useRef({ state, updateState, sessionUpdated, autoRemoveFinishedDownloads });
   const active = useRef(false);
   const operations = useRef(Promise.resolve());
   const saving = useRef(false);
   const lastCleanupRevision = useRef(0);
 
   useEffect(() => {
-    storage.current = { state, updateState, sessionUpdated };
-  }, [state, updateState, sessionUpdated]);
+    storage.current = { state, updateState, sessionUpdated, autoRemoveFinishedDownloads };
+  }, [state, updateState, sessionUpdated, autoRemoveFinishedDownloads]);
   useEffect(() => { setRemoteOffer(remoteSession); }, [remoteSession]);
 
   const request = useCallback((command: Command | (() => Command)) => {
@@ -72,7 +72,10 @@ export function useAndroidPodcastPlayer({
     return operations.current;
   }, [profile, finishDownload, refreshDownloads]);
 
-  const open = useCallback(() => request(() => androidPlaybackOpen(storage.current.state, storage.current.sessionUpdated)), [request]);
+  const open = useCallback(() => request(() => {
+    const { state, autoRemoveFinishedDownloads, sessionUpdated } = storage.current;
+    return androidPlaybackOpen(state, autoRemoveFinishedDownloads, sessionUpdated);
+  }), [request]);
 
   useEffect(() => {
     if (!ready) return;

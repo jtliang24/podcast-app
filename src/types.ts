@@ -82,6 +82,7 @@ export interface AppState {
   playedEpisodes: Record<string, boolean>;
   hidePlayedEpisodes: Record<string, boolean>;
   lastPlayingEpisode?: Episode | null;
+  // Legacy download preferences used to initialize this device's settings.
   cellularDownload?: CellularDownload;
   autoDownloadQueued?: boolean;
   autoRemoveFinishedDownloads?: boolean;

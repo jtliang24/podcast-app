@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import type { AppState } from '../types';
 import { INITIAL_STATE } from '../types';
+import { withoutLegacyDownloadPreferences } from '../services/downloadPreferences';
 import { normalizeState } from '../services/playbackQueue';
 import type { StateSnapshot } from '../services/playbackQueue';
 import { DriveSync } from '../services/driveSync';
@@ -284,10 +285,10 @@ export function useFileSystem(network: SyncNetwork) {
         ],
         multiple: false,
       });
-      setFileHandle(handle);
-      setStorageMode('file-system-access');
       await saveHandleToIDB(handle);
       await loadState(handle);
+      setFileHandle(handle);
+      setStorageMode('file-system-access');
     } catch (err) {
       console.error('Error selecting file:', err);
     }
@@ -305,11 +306,11 @@ export function useFileSystem(network: SyncNetwork) {
           },
         ],
       });
-      setFileHandle(handle);
-      setStorageMode('file-system-access');
       await saveHandleToIDB(handle);
       await saveState(handle, INITIAL_STATE);
       publish(INITIAL_STATE);
+      setFileHandle(handle);
+      setStorageMode('file-system-access');
     } catch (err) {
       console.error('Error creating file:', err);
     }
@@ -375,7 +376,7 @@ export function useFileSystem(network: SyncNetwork) {
 
   const exportState = useCallback(async () => {
     setStorageError(null);
-    const json = JSON.stringify(state, null, 2);
+    const json = JSON.stringify(withoutLegacyDownloadPreferences(state), null, 2);
     if (isAndroid) {
       try {
         await AndroidFiles.exportFile({ name: 'podcast_state.json', mimeType: 'application/json', content: json });

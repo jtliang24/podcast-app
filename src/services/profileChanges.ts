@@ -1,4 +1,5 @@
 import type { AppState, Episode, Podcast } from '../types.ts';
+import type { legacyDownloadFields } from './downloadPreferences.ts';
 import { normalizeQueue, normalizeState, orderedQueue } from './playbackQueue.ts';
 import type { StateSnapshot } from './playbackQueue.ts';
 import type { CompressionCleanup, CompressionSettings } from './driveArchive.ts';
@@ -11,12 +12,13 @@ const maps = [
 ] as const;
 const fields = [
   'queue', 'newReleases', 'lastRefresh', 'lastPlayingEpisode',
-  'cellularDownload', 'autoDownloadQueued', 'autoRemoveFinishedDownloads', 'skipBackwardSeconds', 'skipForwardSeconds', 'playbackSpeed',
+  'skipBackwardSeconds', 'skipForwardSeconds', 'playbackSpeed',
   'subscriptionSortField', 'subscriptionSortDirection',
 ] as const;
 type MapField = typeof maps[number];
 type ScalarField = typeof fields[number];
-type NonQueueField = Exclude<ScalarField, 'queue'>;
+// Keep decoding download preferences from older batches for first-run device migration.
+type NonQueueField = Exclude<ScalarField, 'queue'> | typeof legacyDownloadFields[number];
 
 type Change =
   | { field: 'subscriptions'; key: string; value?: Podcast }

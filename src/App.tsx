@@ -7,12 +7,13 @@ import { syncNetwork, useDownloadConnection } from './hooks/useDownloadConnectio
 import type { DownloadConnection } from './services/android';
 import { usePodcastPlayer } from './hooks/usePodcastPlayer';
 import { useAndroidPodcastPlayer } from './hooks/useAndroidPodcastPlayer';
-import { useDownloadPolicy, useDownloadStorage } from './hooks/useDownloads';
+import { useDownloadPolicy, useDownloadPreferences, useDownloadStorage } from './hooks/useDownloads';
 import { AndroidFiles, isAndroid } from './services/android';
 import { fetchPodcastFeed, PrivateFeedError, searchPodcasts, parseOPML, generateOPML } from './services/podcastService';
 import { getPreferences, speedFor } from './services/preferences';
+import { withoutLegacyDownloadPreferences } from './services/downloadPreferences';
 import { latestEpisodeRelease, releaseDatesByPodcast } from './services/subscriptionSort';
-import { moveQueuedEpisode, normalizeState, orderedQueue, queueEpisode, removeQueuedEpisode } from './services/playbackQueue';
+import { moveQueuedEpisode, normalizeState, queueEpisode, removeQueuedEpisode } from './services/playbackQueue';
 import type { Podcast, Episode, SortOrder, QueueEpisode, QueueTier } from './types';
 import { ArrowLeft, Loader2, FolderOpen, Plus, Cloud, X } from 'lucide-react';
 import { INITIAL_STATE } from './types';
@@ -39,16 +40,22 @@ export default function App() {
   const connection = useDownloadConnection();
   const storage = useFileSystem(syncNetwork(connection));
   const downloads = useDownloadStorage();
+  const libraryReady = !storage.isLoading && (storage.storageMode === 'google-drive'
+    ? storage.driveReady : !storage.isFileSystemAccessSupported || !!storage.fileHandle);
+  const downloadSettings = useDownloadPreferences(libraryReady, storage.state);
   const profile = storage.driveFileId && storage.storageMode === 'google-drive'
     ? `drive:${storage.driveFileId}` : `${storage.storageMode}:${storage.localLibraryId}`;
   // A storage switch starts a new player. Reconnecting the same library keeps its audio element.
-  return <Library key={profile} profile={profile} storage={storage} downloads={downloads} connection={connection} />;
+  return <Library key={profile} profile={profile} storage={storage} libraryReady={libraryReady}
+    downloads={downloads} downloadSettings={downloadSettings} connection={connection} />;
 }
 
-function Library({ storage, profile, downloads, connection }: {
+function Library({ storage, profile, libraryReady, downloads, downloadSettings, connection }: {
   storage: ReturnType<typeof useFileSystem>;
   profile: string;
+  libraryReady: boolean;
   downloads: ReturnType<typeof useDownloadStorage>;
+  downloadSettings: ReturnType<typeof useDownloadPreferences>;
   connection: DownloadConnection | null;
 }) {
   const { 
@@ -81,6 +88,7 @@ function Library({ storage, profile, downloads, connection }: {
     choosingFile,
     linkAndroidFile,
   } = storage;
+  const { preferences: downloadPreferences, updatePreferences: updateDownloadPreferences } = downloadSettings;
 
   const [setupToken, setSetupToken] = useState<string | null>(null);
   const [driveLoadingMessage, setDriveLoadingMessage] = useState<string | null>(null);
@@ -133,7 +141,7 @@ function Library({ storage, profile, downloads, connection }: {
       try {
         const text = await file.text();
         const newState = normalizeState(JSON.parse(text));
-        const fileId = await createStateFile(setupToken, JSON.stringify(newState, null, 2));
+        const fileId = await createStateFile(setupToken, JSON.stringify(withoutLegacyDownloadPreferences(newState), null, 2));
         await connectDrive(setupToken, fileId, newState);
         setSetupToken(null);
       } catch (err) {
@@ -146,8 +154,7 @@ function Library({ storage, profile, downloads, connection }: {
     }
   };
 
-  const ready = !isLoading && !setupToken && (storageMode === 'google-drive'
-    ? driveReady : !isFileSystemAccessSupported || !!fileHandle);
+  const ready = libraryReady && !setupToken && downloadPreferences !== null;
   const {
     page, previousPage, searchInput, visit, contentRef, queueButton,
     showLibrary, setShowLibrary, setSearchInput, goTo, back, isCurrentVisit, updatePage,
@@ -170,7 +177,7 @@ function Library({ storage, profile, downloads, connection }: {
   const [isRemovingFinishedDownloads, setIsRemovingFinishedDownloads] = useState(false);
   const [opmlStatus, setOpmlStatus] = useState<{ busy: boolean; message: string; error?: boolean } | null>(null);
   const preferences = getPreferences(state);
-  const { skipBackwardSeconds, skipForwardSeconds, autoRemoveFinishedDownloads } = preferences;
+  const { skipBackwardSeconds, skipForwardSeconds } = preferences;
 
   const setError = (message: string | null) => setActionError(message ? { visit, message } : null);
 
@@ -241,7 +248,8 @@ function Library({ storage, profile, downloads, connection }: {
   } = usePlayer({
     state, profile, ready, skipBackwardSeconds, skipForwardSeconds,
     updateState, downloadedEpisodes, downloadsReady, remoteSession, sessionUpdated,
-    autoRemoveFinishedDownloads, finishDownload: downloads.finishDownload, refreshDownloads: downloads.refreshDownloads,
+    autoRemoveFinishedDownloads: downloadPreferences?.autoRemoveFinishedDownloads ?? false,
+    finishDownload: downloads.finishDownload, refreshDownloads: downloads.refreshDownloads,
   });
   const speedPodcastId = currentEpisode?.podcastId;
   const speed = speedFor(state, speedPodcastId);
@@ -257,19 +265,14 @@ function Library({ storage, profile, downloads, connection }: {
     else delete speeds[speedPodcastId];
     return { ...previous, podcastPlaybackSpeeds: speeds };
   });
-  const currentId = currentEpisode?.id ?? state.lastPlayingEpisode?.id;
+  const activeEpisode = currentEpisode ?? state.lastPlayingEpisode;
+  const currentId = activeEpisode?.id;
   const waiting = useMemo(() => currentId ? removeQueuedEpisode(state.queue, currentId) : state.queue,
     [state.queue, currentId]);
-  const downloadQueue = useMemo(() => {
-    if (!playbackReady) return [];
-    const episodes = orderedQueue(waiting);
-    const active = currentEpisode ?? state.lastPlayingEpisode;
-    return active ? [active, ...episodes] : episodes;
-  }, [playbackReady, waiting, currentEpisode, state.lastPlayingEpisode]);
-
   // Download Management
   const { requestDownload: handleDownload, confirmation, answerConfirmation } = useDownloadPolicy({
-    connection, ready, queue: downloadQueue, preferences, storage: downloads, onError: setDownloadError,
+    connection, ready, playbackReady, currentEpisode: activeEpisode, queue: waiting,
+    preferences: downloadPreferences, storage: downloads, onError: setDownloadError,
   });
 
   useEffect(() => {
@@ -679,14 +682,14 @@ function Library({ storage, profile, downloads, connection }: {
     </div>
   );
 
-  if (isLoading || (driveLoadingMessage && (setupToken || !storageMode))) {
-    return withDriveSyncProgress(
-      <div className="flex flex-1 flex-col items-center justify-center bg-slate-900 p-4 text-white">
-        {storageMode !== 'google-drive' && <Loader2 className="animate-spin text-blue-500 mb-4" size={48} />}
-        <h1 className="text-xl font-bold">{driveLoadingMessage || 'Loading your library...'}</h1>
-      </div>
-    );
-  }
+  const loadingScreen = () => withDriveSyncProgress(
+    <div className="flex flex-1 flex-col items-center justify-center bg-slate-900 p-4 text-white">
+      {storageMode !== 'google-drive' && <Loader2 className="animate-spin text-blue-500 mb-4" size={48} />}
+      <h1 className="text-xl font-bold">{driveLoadingMessage || 'Loading your library...'}</h1>
+    </div>
+  );
+
+  if (isLoading || (driveLoadingMessage && (setupToken || !storageMode))) return loadingScreen();
 
   if (setupToken) {
     return (
@@ -760,6 +763,8 @@ function Library({ storage, profile, downloads, connection }: {
     );
   }
 
+  if (!downloadPreferences) return loadingScreen();
+
   const compressionIndicator = compressionProgress && storageMode === 'google-drive' && (
     <div className="flex justify-end px-6 pt-2"><div className="w-full max-w-sm"><SyncProgress progress={compressionProgress.work} /></div></div>
   );
@@ -785,6 +790,8 @@ function Library({ storage, profile, downloads, connection }: {
           <SettingsButton
             preferences={preferences}
             onChange={change => void updateState(previous => ({ ...previous, ...change }))}
+            downloadPreferences={downloadPreferences}
+            onDownloadChange={updateDownloadPreferences}
             onImportJSON={handleImportState}
             onExportJSON={exportState}
             onImportOPML={handleImportOPML}

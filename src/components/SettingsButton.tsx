@@ -5,12 +5,15 @@ import { SKIP_INTERVALS, SPEED_PRESETS } from '../types';
 import type { CellularDownload, SkipInterval } from '../types';
 import { formatSpeed } from '../services/preferences';
 import type { Preferences } from '../services/preferences';
+import type { DownloadMode, DownloadPreferences } from '../services/downloadPreferences';
 import DriveCompression from './DriveCompression';
 import type { DriveCompressionProps } from './DriveCompression';
 
 interface Props {
   preferences: Preferences;
   onChange: (change: Partial<Preferences>) => void;
+  downloadPreferences: DownloadPreferences;
+  onDownloadChange: (change: Partial<DownloadPreferences>) => void;
   onImportJSON: (event: ChangeEvent<HTMLInputElement>) => void;
   onExportJSON: () => void;
   onImportOPML: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -35,7 +38,7 @@ const tabs = [
 type Tab = typeof tabs[number]['id'];
 
 export default function SettingsButton({
-  preferences, onChange, onImportJSON, onExportJSON, onImportOPML, onExportOPML, opmlStatus, storageError,
+  preferences, onChange, downloadPreferences, onDownloadChange, onImportJSON, onExportJSON, onImportOPML, onExportOPML, opmlStatus, storageError,
   androidFileActions, driveCompression,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -122,8 +125,8 @@ export default function SettingsButton({
               <select
                 className={selectClass}
                 aria-describedby="cellular-help"
-                value={preferences.cellularDownload}
-                onChange={event => onChange({ cellularDownload: event.currentTarget.value as CellularDownload })}
+                value={downloadPreferences.cellularDownload}
+                onChange={event => onDownloadChange({ cellularDownload: event.currentTarget.value as CellularDownload })}
               >
                 <option value="yes">Yes</option>
                 <option value="no">No</option>
@@ -135,14 +138,16 @@ export default function SettingsButton({
             </p>
             <label className="block space-y-1 text-sm text-slate-200">
               <span>Automatically download queued episodes</span>
-              <select className={selectClass} value={String(preferences.autoDownloadQueued)} onChange={event => onChange({ autoDownloadQueued: event.currentTarget.value === 'true' })}>
-                <option value="true">On</option>
-                <option value="false">Off</option>
+              <select className={selectClass} value={downloadPreferences.autoDownload} onChange={event => onDownloadChange({ autoDownload: event.currentTarget.value as DownloadMode })}>
+                <option value="entire-queue">Download entire queue</option>
+                <option value="primary-queue">Download primary queue</option>
+                <option value="current-and-next">Download only current and next episode</option>
+                <option value="off">Off</option>
               </select>
             </label>
             <label className="block space-y-1 text-sm text-slate-200">
               <span>Automatically remove finished downloads</span>
-              <select className={selectClass} value={String(preferences.autoRemoveFinishedDownloads)} onChange={event => onChange({ autoRemoveFinishedDownloads: event.currentTarget.value === 'true' })}>
+              <select className={selectClass} value={String(downloadPreferences.autoRemoveFinishedDownloads)} onChange={event => onDownloadChange({ autoRemoveFinishedDownloads: event.currentTarget.value === 'true' })}>
                 <option value="true">On</option>
                 <option value="false">Off</option>
               </select>

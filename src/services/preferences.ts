@@ -2,7 +2,7 @@ import { MAX_SPEED, MIN_SPEED, SKIP_INTERVALS } from '../types.ts';
 import type { AppState, SkipInterval } from '../types.ts';
 
 export type Preferences = Required<Pick<AppState,
-  'cellularDownload' | 'autoDownloadQueued' | 'autoRemoveFinishedDownloads' | 'skipBackwardSeconds' | 'skipForwardSeconds' | 'playbackSpeed'
+  'skipBackwardSeconds' | 'skipForwardSeconds' | 'playbackSpeed'
 >>;
 
 function skipInterval(value: SkipInterval | undefined, fallback: SkipInterval) {
@@ -28,11 +28,8 @@ export function speedFor(state: AppState, podcastId?: string) {
 }
 
 export function getPreferences(state: AppState): Preferences {
-  const { cellularDownload, autoDownloadQueued, skipBackwardSeconds, skipForwardSeconds } = state;
+  const { skipBackwardSeconds, skipForwardSeconds } = state;
   return {
-    cellularDownload: cellularDownload === 'yes' || cellularDownload === 'no' ? cellularDownload : 'ask',
-    autoDownloadQueued: typeof autoDownloadQueued === 'boolean' ? autoDownloadQueued : true,
-    autoRemoveFinishedDownloads: state.autoRemoveFinishedDownloads === true,
     skipBackwardSeconds: skipInterval(skipBackwardSeconds, 15),
     skipForwardSeconds: skipInterval(skipForwardSeconds, 30),
     playbackSpeed: speed(state.playbackSpeed, 1),
