@@ -194,7 +194,7 @@ export default function NowPlayingScreen({
 
             <div className="w-full break-words text-center">
               <h2 className="text-xl font-bold md:text-3xl">
-                <button type="button" onClick={() => onShowEpisode(episode)} className="min-h-11 max-w-full rounded underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+                <button type="button" onClick={() => onShowEpisode(episode)} className="min-h-11 max-w-full rounded hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
                   {episode.title}
                 </button>
               </h2>
@@ -205,7 +205,7 @@ export default function NowPlayingScreen({
               )}
               <p className="mt-1 text-sm font-medium text-blue-400 md:text-base">
                 {onShowPodcast ? (
-                  <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full rounded underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+                  <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full rounded hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
                     {podcastTitle || 'View podcast'}
                   </button>
                 ) : podcastTitle || 'Unknown Podcast'}

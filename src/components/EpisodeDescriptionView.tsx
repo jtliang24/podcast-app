@@ -91,7 +91,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
         <div className="flex-1 flex flex-col justify-end">
           <div className="text-blue-400 font-bold uppercase tracking-widest text-xs mb-2">
             {onShowPodcast ? (
-              <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full break-words rounded text-left underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+              <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full break-words rounded text-left hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
                 {podcastTitle || 'View podcast'}
               </button>
             ) : podcastTitle || 'Unknown Podcast'}
