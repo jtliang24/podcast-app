@@ -1,0 +1,66 @@
+name: Gradle cache
+
+# Release runs start from tags, and a tag run can only restore caches saved on
+# its own ref or on the default branch. This workflow saves the Gradle cache on
+# main so release builds reuse it instead of downloading every dependency again.
+# Its setup steps run in the same order as the release workflow's, so both
+# compute the same cache key.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - 'package-lock.json'
+      - '.github/workflows/gradle-cache.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gradle-cache
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: Resolve Android dependencies
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Bundle the Android app
+        run: |
+          npm ci
+          npm run build -- --mode android
+          npx --no-install cap sync android
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: '21'
+          cache: gradle
+
+      - name: Install required Android SDK packages
+        shell: bash
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ||
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            sdkmanager --sdk_root="$ANDROID_HOME" --install \
+              'platforms;android-37.0' 'build-tools;36.0.0'
+          fi
+
+      # Builds the unsigned release variant to resolve the release dependencies.
+      # Packaging needs the signing key, so it is skipped.
+      - name: Resolve dependencies
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease -x packageRelease

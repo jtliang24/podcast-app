@@ -285,6 +285,10 @@ requires repository access to download its release assets.
 The [Android release workflow](.github/workflows/android-release.yml) runs on
 version tags such as `v0.1.0`. It tests, builds, signs, and verifies the APK,
 then attaches the APK and its SHA-256 checksum to a draft GitHub release.
+The [Gradle cache workflow](.github/workflows/gradle-cache.yml) saves Gradle
+dependencies from `main` whenever Android build files change. Release builds
+reuse that cache instead of downloading every dependency from Maven again. Let
+it finish after pushing `main` before you push the tag.
 
 Add these repository secrets under **Settings → Secrets and variables →
 Actions**, or set them with the GitHub CLI from the repository root.
