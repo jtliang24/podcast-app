@@ -33,11 +33,12 @@ interface Drag {
   frame: number;
 }
 
-export default function QueueView({ queue, currentEpisode, podcasts, onBack, onMove, onPlay, onRemove }: {
+export default function QueueView({ queue, currentEpisode, podcasts, onBack, onShowDescription, onMove, onPlay, onRemove }: {
   queue: EpisodeQueue;
   currentEpisode: Episode | null;
   podcasts: Podcast[];
   onBack: () => void;
+  onShowDescription: (episode: Episode) => void;
   onMove: (id: string, tier: QueueTier, beforeId?: string) => void;
   onPlay: (episode: Episode) => void;
   onRemove: (id: string) => void;
@@ -125,7 +126,8 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onM
   const episodeInfo = (episode: Episode) => {
     const podcast = podcasts.find(item => item.feedUrl === episode.podcastId);
     return (
-      <div className="flex min-w-0 flex-1 items-center gap-3">
+      <button type="button" onClick={() => onShowDescription(episode)} aria-label={episode.title}
+        className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
         {podcast?.artworkUrl ? (
           <img src={podcast.artworkUrl} alt="" className="h-11 w-11 shrink-0 rounded-lg object-cover" />
         ) : (
@@ -133,11 +135,11 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onM
             <PodcastIcon size={20} aria-hidden="true" />
           </span>
         )}
-        <div className="min-w-0">
-          <p className="break-words text-sm font-semibold text-slate-100">{episode.title}</p>
-          {podcast && <p className="truncate text-xs text-slate-400">{podcast.title}</p>}
-        </div>
-      </div>
+        <span className="min-w-0">
+          <span className="block break-words text-sm font-semibold text-slate-100 group-hover:underline">{episode.title}</span>
+          {podcast && <span className="block truncate text-xs text-slate-400">{podcast.title}</span>}
+        </span>
+      </button>
     );
   };
 

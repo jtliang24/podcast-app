@@ -938,6 +938,7 @@ function Library({ storage, profile, downloads, connection }: {
             currentEpisode={currentEpisode ?? state.lastPlayingEpisode ?? null}
             podcasts={state.subscriptions}
             onBack={back}
+            onShowDescription={showEpisode}
             onMove={moveInQueue}
             onPlay={playEpisode}
             onRemove={removeFromQueue}
