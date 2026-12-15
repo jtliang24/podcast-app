@@ -29,7 +29,9 @@ interface NowPlayingScreenProps extends PlaybackTimelineProps {
   open: boolean;
   onClose: () => void;
   episode: Episode | null;
-  podcast: Podcast | null;
+  podcast: Podcast | undefined;
+  onShowEpisode: (episode: Episode) => void;
+  onShowPodcast?: () => void;
   isPlaying: boolean;
   togglePlay: () => void;
   skip: (seconds: number) => void;
@@ -119,8 +121,9 @@ function PlaybackTimeline({ currentTime, duration, seek, formatTime, chapters }:
 }
 
 export default function NowPlayingScreen({
-  ref, open, onClose, episode, podcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, ...timeline
+  ref, open, onClose, episode, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, ...timeline
 }: NowPlayingScreenProps) {
+  const podcastTitle = podcast?.title?.trim();
   const remaining = timeline.formatTime((timeline.duration - timeline.currentTime) / speed);
   // Nothing outside this dialog uses the chapters or the transcript, so neither is fetched while it is closed.
   const shown = open ? episode : null;
@@ -190,13 +193,23 @@ export default function NowPlayingScreen({
             </div>
 
             <div className="w-full break-words text-center">
-              <h2 className="text-xl font-bold md:text-3xl">{episode.title}</h2>
+              <h2 className="text-xl font-bold md:text-3xl">
+                <button type="button" onClick={() => onShowEpisode(episode)} className="min-h-11 max-w-full rounded underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+                  {episode.title}
+                </button>
+              </h2>
               {current && (
                 <p className="mt-1 text-sm text-slate-300 md:text-base">
                   <span className="sr-only">Chapter: </span>{chapterTitle(current, chapters.indexOf(current))}
                 </p>
               )}
-              {podcast?.title && <p className="mt-1 text-sm font-medium text-blue-400 md:text-base">{podcast.title}</p>}
+              <p className="mt-1 text-sm font-medium text-blue-400 md:text-base">
+                {onShowPodcast ? (
+                  <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full rounded underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+                    {podcastTitle || 'View podcast'}
+                  </button>
+                ) : podcastTitle || 'Unknown Podcast'}
+              </p>
             </div>
 
             {playbackError && (

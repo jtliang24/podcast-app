@@ -194,12 +194,25 @@ export async function fetchRemoteText(
   );
 }
 
-export async function fetchPodcastFeed(feedUrl: string): Promise<{ podcast: Podcast, episodes: Episode[] }> {
+function parsePodcastFeedUrl(feedUrl: string): URL {
   const url = new URL(feedUrl);
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new Error('Podcast feeds must use HTTP or HTTPS');
   }
+  return url;
+}
 
+export function isPodcastFeedUrl(feedUrl: string): boolean {
+  try {
+    parsePodcastFeedUrl(feedUrl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchPodcastFeed(feedUrl: string): Promise<{ podcast: Podcast, episodes: Episode[] }> {
+  const url = parsePodcastFeedUrl(feedUrl);
   const privateNative = isAndroid && isPrivateSubstackFeed(url);
   return loadFromSources(feedSources(url), {
     privateNative,

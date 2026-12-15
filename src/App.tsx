@@ -9,7 +9,7 @@ import { usePodcastPlayer } from './hooks/usePodcastPlayer';
 import { useAndroidPodcastPlayer } from './hooks/useAndroidPodcastPlayer';
 import { useDownloadPolicy, useDownloadPreferences, useDownloadStorage } from './hooks/useDownloads';
 import { AndroidFiles, isAndroid } from './services/android';
-import { fetchPodcastFeed, PrivateFeedError, searchPodcasts, parseOPML, generateOPML } from './services/podcastService';
+import { fetchPodcastFeed, isPodcastFeedUrl, PrivateFeedError, searchPodcasts, parseOPML, generateOPML } from './services/podcastService';
 import { getPreferences, speedFor } from './services/preferences';
 import { withoutLegacyDownloadPreferences } from './services/downloadPreferences';
 import { latestEpisodeRelease, releaseDatesByPodcast } from './services/subscriptionSort';
@@ -423,6 +423,33 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     }
   };
 
+  const matchingPagePodcast = (feedUrl: string) => {
+    if (page.kind === 'episode' && page.podcast?.feedUrl === feedUrl) return page.podcast;
+    if (listPage?.kind === 'podcast' && !listPage.needsPodcastMetadata && listPage.podcast.feedUrl === feedUrl) {
+      return listPage.podcast;
+    }
+    return listPage?.kind === 'search' ? listPage.results?.find(podcast => podcast.feedUrl === feedUrl) : undefined;
+  };
+  const selectedEpisodePodcast = selectedEpisode
+    ? state.subscriptions.find(podcast => podcast.feedUrl === selectedEpisode.podcastId)
+      ?? matchingPagePodcast(selectedEpisode.podcastId)
+    : undefined;
+  const currentEpisodePodcast = playingPodcast ?? (currentEpisode ? matchingPagePodcast(currentEpisode.podcastId) : undefined);
+
+  const showEpisodePodcast = (feedUrl: string, podcast?: Podcast) => {
+    if (podcastPage?.podcast.feedUrl === feedUrl) return;
+    if (podcast) {
+      selectPodcast(podcast);
+    } else {
+      goTo({
+        kind: 'podcast',
+        podcast: { id: feedUrl, feedUrl, title: 'Podcast', author: '', artworkUrl: '', description: '' },
+        visibleCount: 0,
+        needsPodcastMetadata: true,
+      });
+    }
+  };
+
   useEffect(() => {
     if (!ready) return;
     let live = true;
@@ -433,10 +460,16 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     }
     if (page.kind === 'podcast' && !page.episodes && !page.error) {
       const { feedUrl } = page.podcast;
-      void fetchPodcastFeed(feedUrl).then(({ episodes }) => {
+      void fetchPodcastFeed(feedUrl).then(({ podcast, episodes }) => {
         if (!live || !isCurrentVisit(visit)) return;
         savePodcastReleaseDate(feedUrl, episodes);
-        updatePage(visit, { ...page, episodes, visibleCount: episodes.length <= 100 ? episodes.length : 20 });
+        updatePage(visit, {
+          ...page,
+          podcast: page.needsPodcastMetadata ? podcast : page.podcast,
+          needsPodcastMetadata: false,
+          episodes,
+          visibleCount: episodes.length <= 100 ? episodes.length : 20,
+        });
       }).catch(err => {
         if (!live || !isCurrentVisit(visit)) return;
         console.error(err);
@@ -482,7 +515,9 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     updatePage(visit, { ...podcastPage, visibleCount: Math.min(visibleCount + 100, allEpisodes.length) });
   }, [podcastPage, visit, visibleCount, allEpisodes.length, updatePage]);
 
-  const showEpisode = (episode: Episode) => goTo({ kind: 'episode', episode, podcast: selectedPodcast });
+  const showEpisode = (episode: Episode) => goTo({
+    kind: 'episode', episode, podcast: matchingPagePodcast(episode.podcastId) ?? null,
+  });
 
   // Bulk Actions
   const handleMarkOlderAsPlayed = useCallback((episode: Episode) => {
@@ -860,7 +895,9 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
           {page.kind === 'episode' ? (
             <EpisodeDescriptionView 
               episode={page.episode}
-              podcast={state.subscriptions.find(s => s.feedUrl === page.episode.podcastId) || page.podcast || undefined}
+              podcast={selectedEpisodePodcast}
+              onShowPodcast={isPodcastFeedUrl(page.episode.podcastId)
+                ? () => showEpisodePodcast(page.episode.podcastId, selectedEpisodePodcast) : undefined}
               onBack={back}
               onPlay={playEpisode}
               isCurrent={currentEpisode?.id === page.episode.id}
@@ -966,7 +1003,10 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
         queueCount={waiting.primary.length + waiting.secondary.length}
         onQueue={() => queueOpen ? back() : goTo({ kind: 'queue' })}
         currentEpisode={currentEpisode}
-        playingPodcast={playingPodcast}
+        playingPodcast={currentEpisodePodcast}
+        onShowEpisode={showEpisode}
+        onShowPodcast={currentEpisode && isPodcastFeedUrl(currentEpisode.podcastId)
+          ? () => showEpisodePodcast(currentEpisode.podcastId, currentEpisodePodcast) : undefined}
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}

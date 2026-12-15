@@ -14,6 +14,7 @@ import { pickTranscript } from '../services/transcripts';
 interface EpisodeDescriptionViewProps {
   episode: Episode;
   podcast: Podcast | undefined;
+  onShowPodcast?: () => void;
   onBack: () => void;
   onPlay: (e: Episode) => void;
   isCurrent: boolean;
@@ -34,6 +35,7 @@ function EpisodeTranscript({ episode }: { episode: Episode }) {
 const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   episode,
   podcast,
+  onShowPodcast,
   onBack,
   onPlay,
   isCurrent,
@@ -43,6 +45,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   onDeleteDownload,
   downloadStatus
 }) => {
+  const podcastTitle = podcast?.title?.trim();
   const description = useMemo(() => DOMPurify.sanitize(episode.description, {
     ALLOWED_TAGS: ['p', 'br', 'div', 'span', 'a', 'img', 'b', 'strong', 'i', 'em', 'u', 's', 'hr',
       'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
@@ -87,7 +90,11 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
         
         <div className="flex-1 flex flex-col justify-end">
           <div className="text-blue-400 font-bold uppercase tracking-widest text-xs mb-2">
-            {podcast?.title || 'Unknown Podcast'}
+            {onShowPodcast ? (
+              <button type="button" onClick={onShowPodcast} className="min-h-11 max-w-full break-words rounded text-left underline underline-offset-4 hover:text-blue-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400">
+                {podcastTitle || 'View podcast'}
+              </button>
+            ) : podcastTitle || 'Unknown Podcast'}
           </div>
           <h1 className="text-3xl md:text-5xl font-black mb-6 leading-tight">
             {episode.title}

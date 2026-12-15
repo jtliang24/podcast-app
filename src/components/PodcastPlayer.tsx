@@ -14,7 +14,9 @@ interface PodcastPlayerProps {
   queueCount: number;
   onQueue: () => void;
   currentEpisode: Episode | null;
-  playingPodcast: Podcast | null;
+  playingPodcast: Podcast | undefined;
+  onShowEpisode: (episode: Episode) => void;
+  onShowPodcast?: () => void;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -52,6 +54,8 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   onQueue,
   currentEpisode,
   playingPodcast,
+  onShowEpisode,
+  onShowPodcast,
   isPlaying,
   currentTime,
   duration,
@@ -73,6 +77,11 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const hasDuration = Number.isFinite(duration) && duration > 0;
   const progress = hasDuration && Number.isFinite(currentTime) ? currentTime / duration : 0;
+
+  const navigateFromNowPlaying = (navigate: () => void) => {
+    nowPlayingRef.current?.close();
+    navigate();
+  };
 
   return (
     <footer id="player-bar" className="fixed bottom-0 left-0 right-0 bg-slate-900 border-t border-slate-800 p-3 md:p-6 z-50">
@@ -178,6 +187,8 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
         onClose={() => setNowPlayingOpen(false)}
         episode={currentEpisode}
         podcast={playingPodcast}
+        onShowEpisode={episode => navigateFromNowPlaying(() => onShowEpisode(episode))}
+        onShowPodcast={onShowPodcast ? () => navigateFromNowPlaying(onShowPodcast) : undefined}
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}

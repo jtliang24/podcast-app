@@ -6,7 +6,7 @@ import type { Episode, Podcast } from '../types';
 export type Page =
   | { kind: 'home' | 'downloads' | 'new-releases' | 'queue' }
   | { kind: 'search'; query: string; results?: Podcast[] }
-  | { kind: 'podcast'; podcast: Podcast; episodes?: Episode[]; visibleCount: number; error?: string }
+  | { kind: 'podcast'; podcast: Podcast; episodes?: Episode[]; visibleCount: number; error?: string; needsPodcastMetadata?: boolean }
   | { kind: 'episode'; episode: Episode; podcast: Podcast | null };
 
 interface Entry {
