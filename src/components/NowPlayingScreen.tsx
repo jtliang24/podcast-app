@@ -5,6 +5,7 @@ import type { Episode, Podcast, SkipInterval } from '../types';
 import SpeedControl from './SpeedControl';
 import SleepTimerControl from './SleepTimerControl';
 import { formatSpeed } from '../services/preferences';
+import type { VolumeControls } from '../services/playerVolume';
 import type { SleepTimerControls } from '../services/sleepTimer';
 import { chapterAt, chapterTitle } from '../services/chapters';
 import type { Chapter } from '../services/chapters';
@@ -23,7 +24,7 @@ interface PlaybackTimelineProps {
   formatTime: (time: number) => string;
 }
 
-interface NowPlayingScreenProps extends PlaybackTimelineProps {
+interface NowPlayingScreenProps extends PlaybackTimelineProps, VolumeControls {
   ref: Ref<HTMLDialogElement>;
   /** Whether the dialog is shown. Chapters and the transcript are only loaded while it is. */
   open: boolean;
@@ -120,8 +121,35 @@ function PlaybackTimeline({ currentTime, duration, seek, formatTime, chapters }:
   );
 }
 
+function PlayerVolume({ volume, setVolume }: VolumeControls) {
+  if (volume === null) return <p className="text-sm text-slate-300">Use your device’s volume controls.</p>;
+  const percent = Math.round(volume * 100);
+  const finish = (event: { currentTarget: HTMLInputElement }) => setVolume(event.currentTarget.valueAsNumber / 100, true);
+  return (
+    <label className="flex w-full max-w-xs items-center gap-3 text-sm text-slate-300">
+      Volume
+      <input
+        type="range"
+        aria-label="Volume"
+        aria-valuetext={`${percent}%`}
+        min={0}
+        max={100}
+        step={1}
+        value={percent}
+        className="h-11 min-w-0 flex-1 cursor-pointer accent-blue-500"
+        onChange={event => setVolume(event.currentTarget.valueAsNumber / 100)}
+        onPointerUp={finish}
+        onPointerCancel={finish}
+        onKeyUp={finish}
+        onBlur={finish}
+      />
+      <span className="w-10 text-right tabular-nums">{percent}%</span>
+    </label>
+  );
+}
+
 export default function NowPlayingScreen({
-  ref, open, onClose, episode, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, ...timeline
+  ref, open, onClose, episode, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, volume, setVolume, ...timeline
 }: NowPlayingScreenProps) {
   const podcastTitle = podcast?.title?.trim();
   const remaining = timeline.formatTime((timeline.duration - timeline.currentTime) / speed);
@@ -249,6 +277,8 @@ export default function NowPlayingScreen({
                 </button>
               )}
             </div>
+
+            <PlayerVolume volume={volume} setVolume={setVolume} />
 
             <div className="flex items-center gap-3">
               <SpeedControl

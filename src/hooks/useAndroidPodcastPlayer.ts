@@ -8,6 +8,7 @@ import {
 import { resumePoint } from '../services/driveSync';
 import type { ResumePoint } from '../services/driveSync';
 import { speedFor } from '../services/preferences';
+import { clampVolume } from '../services/playerVolume';
 import { SLEEP_TIMER_EXTENSION_MS } from '../services/sleepTimer';
 import type { SleepTimer, SleepTimerControls, SleepTimerOption } from '../services/sleepTimer';
 import { formatTime } from './usePodcastPlayer';
@@ -15,10 +16,17 @@ import type { UsePodcastPlayerProps } from './usePodcastPlayer';
 
 type Command = Omit<Parameters<typeof AndroidPlayback.control>[0], 'profile'>;
 
+interface VolumeChange {
+  value: number;
+  timer?: number;
+}
+
 export function useAndroidPodcastPlayer({
   profile, ready, state, updateState, remoteSession, sessionUpdated, skipBackwardSeconds, skipForwardSeconds,
   autoRemoveFinishedDownloads, finishDownload, refreshDownloads,
 }: UsePodcastPlayerProps) {
+  const [volume, setVolumeState] = useState(1);
+  const pendingVolume = useRef<VolumeChange | null>(null);
   const [playback, setPlayback] = useState<AndroidPlaybackState | null>(null);
   // PlaybackService runs the sleep timer, because the WebView can be suspended. This mirrors its snapshots.
   const [sleepTimer, setSleepTimerState] = useState<SleepTimer | null>(null);
@@ -36,9 +44,9 @@ export function useAndroidPodcastPlayer({
   }, [state, updateState, sessionUpdated, autoRemoveFinishedDownloads]);
   useEffect(() => { setRemoteOffer(remoteSession); }, [remoteSession]);
 
-  const request = useCallback((command: Command | (() => Command)) => {
+  const request = useCallback((command: Command | (() => Command), change?: VolumeChange) => {
     const run = async () => {
-      if (!active.current) return;
+      if (!active.current || (change && pendingVolume.current !== change)) return;
       const snapshot = await AndroidPlayback.control({ ...(typeof command === 'function' ? command() : command), profile });
       if (!active.current) return;
       const cleaned = snapshot.changes.filter(change => change.downloadCleanup && (change.revision ?? 0) > lastCleanupRevision.current);
@@ -47,6 +55,7 @@ export function useAndroidPodcastPlayer({
         for (const change of cleaned) finishDownload(change.episode.id);
         void refreshDownloads();
       }
+      if (!pendingVolume.current || pendingVolume.current === change) setVolumeState(clampVolume(snapshot.volume));
       setPlayback(snapshot);
       setSleepTimerState(previous => androidSleepTimer(snapshot.sleep, previous, Date.now()));
       setConnectionError(false);
@@ -68,9 +77,33 @@ export function useAndroidPodcastPlayer({
     };
     operations.current = operations.current.then(run).catch(() => {
       if (active.current) setConnectionError(true);
+    }).finally(() => {
+      if (pendingVolume.current === change) pendingVolume.current = null;
     });
     return operations.current;
   }, [profile, finishDownload, refreshDownloads]);
+
+  // Coalesce slider events before dispatch. An in-flight response can only confirm its own selection.
+  const setVolume = useCallback((value: number, final = false) => {
+    const previous = pendingVolume.current;
+    const level = clampVolume(value);
+    if (!previous && level === volume) return;
+    setVolumeState(level);
+    if (previous?.timer !== undefined && !final) {
+      previous.value = level;
+      return;
+    }
+    if (previous?.timer !== undefined) window.clearTimeout(previous.timer);
+    else if (previous?.value === level) return;
+    const change: VolumeChange = { value: level };
+    pendingVolume.current = change;
+    const send = () => {
+      change.timer = undefined;
+      void request({ action: 'volume', volume: change.value }, change);
+    };
+    if (final) send();
+    else change.timer = window.setTimeout(send, 80);
+  }, [request, volume]);
 
   const open = useCallback(() => request(() => {
     const { state, autoRemoveFinishedDownloads, sessionUpdated } = storage.current;
@@ -98,6 +131,8 @@ export function useAndroidPodcastPlayer({
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active.current = false;
+      window.clearTimeout(pendingVolume.current?.timer);
+      pendingVolume.current = null;
       window.clearInterval(timer);
       void listener.then(handle => handle.remove()).catch(() => {});
       document.removeEventListener('visibilitychange', onVisibility);
@@ -171,7 +206,7 @@ export function useAndroidPodcastPlayer({
     isPlaying: playback?.playing ?? false,
     currentTime: playback?.time ?? 0,
     duration: playback?.duration ?? 0,
-    playbackReady: ready && playback !== null,
+    playbackReady: ready && playback !== null, volume, setVolume,
     playbackError: connectionError || (playback?.error ?? false),
     retry, togglePlay, skip, seek, formatTime, playEpisode, ...sleep,
     audioRef: null, audioEvents: {},

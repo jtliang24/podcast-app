@@ -3,12 +3,13 @@ import {
   RotateCcw, RotateCw, Pause, Play, List, Maximize2, Moon, Podcast as PodcastIcon
 } from 'lucide-react';
 import type { Episode, Podcast, SkipInterval } from '../types';
+import type { VolumeControls } from '../services/playerVolume';
 import type { SleepTimer, SleepTimerControls } from '../services/sleepTimer';
 import { useSleepTimerLabel } from '../hooks/useSleepTimer';
 import NowPlayingScreen from './NowPlayingScreen';
 import SpeedControl from './SpeedControl';
 
-interface PodcastPlayerProps {
+interface PodcastPlayerProps extends VolumeControls {
   queueButton: React.Ref<HTMLButtonElement>;
   queueOpen: boolean;
   queueCount: number;
@@ -64,6 +65,8 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   skipBackwardSeconds,
   skipForwardSeconds,
   seek,
+  volume,
+  setVolume,
   speed,
   hasSpeedOverride,
   onSpeed,
@@ -197,6 +200,8 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
         skipBackwardSeconds={skipBackwardSeconds}
         skipForwardSeconds={skipForwardSeconds}
         seek={seek}
+        volume={volume}
+        setVolume={setVolume}
         speed={speed}
         hasSpeedOverride={hasSpeedOverride}
         onSpeed={onSpeed}

@@ -42,6 +42,7 @@ export interface AndroidPlaybackState {
   time: number;
   duration: number;
   playing: boolean;
+  volume: number;
   error: boolean;
   revision: number;
   changes: PlaybackChange[];
@@ -52,7 +53,7 @@ export interface AndroidPlaybackState {
 interface PlaybackCommand {
   profile: string;
   action: 'open' | 'snapshot' | 'queue' | 'select' | 'toggle' | 'seek' | 'skip' | 'preferences' | 'acknowledge' | 'speed'
-    | 'sleep';
+    | 'sleep' | 'volume';
   queue?: AndroidTrack[];
   track?: AndroidTrack;
   autoplay?: boolean;
@@ -70,6 +71,7 @@ interface PlaybackCommand {
    */
   episodeId?: string;
   playbackSpeed?: number;
+  volume?: number;
   /** For `sleep`: `extend` pushes the running timer back by `extendMs`, like `extend()` in `sleepTimer.ts`. */
   mode?: AndroidSleepState['mode'] | 'extend';
   /** For `sleep` with mode `time`: wall-clock minutes from now. */

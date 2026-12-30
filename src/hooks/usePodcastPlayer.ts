@@ -8,6 +8,7 @@ import { recordPodcastPlay } from '../services/subscriptionSort';
 import { speedFor } from '../services/preferences';
 import { nextEpisode, removeQueuedEpisode, switchQueuedEpisode } from '../services/playbackQueue';
 import { useSleepTimer } from './useSleepTimer';
+import { clampVolume, PLAYER_VOLUME_KEY, readVolume, supportsVolume } from '../services/playerVolume';
 
 export interface UsePodcastPlayerProps {
   profile: string;
@@ -50,6 +51,15 @@ export function usePodcastPlayer({
   const [playbackError, setPlaybackError] = useState(false);
   const [remoteOffer, setRemoteOffer] = useState<ResumePoint | null>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const [volume, setVolumeState] = useState(() => {
+    if (!supportsVolume()) return null;
+    try {
+      return readVolume(localStorage.getItem(PLAYER_VOLUME_KEY));
+    } catch {
+      return 1;
+    }
+  });
+  const volumeRef = useRef(volume);
   const selected = useRef<Selection | null>(null);
   const initialized = useRef(false);
   const offer = remoteOffer ?? resumePoint(state);
@@ -110,8 +120,38 @@ export function usePodcastPlayer({
   }, [checkpoint]);
 
   const {
-    controls: sleep, checkSleepTimer, onSleepPause, cancelSleepFade, endSleepTimerWithEpisode,
-  } = useSleepTimer(audioRef, pause);
+    controls: sleep, applyVolume, checkSleepTimer, onSleepPause, cancelSleepFade, endSleepTimerWithEpisode,
+  } = useSleepTimer(audioRef, pause, volumeRef);
+
+  const changeVolume = useCallback((value: number) => {
+    if (volumeRef.current === null) return;
+    volumeRef.current = clampVolume(value);
+    setVolumeState(volumeRef.current);
+    applyVolume();
+  }, [applyVolume]);
+
+  const setVolume = useCallback((value: number) => {
+    if (volumeRef.current === null || volumeRef.current === value) return;
+    changeVolume(value);
+    try {
+      localStorage.setItem(PLAYER_VOLUME_KEY, String(volumeRef.current));
+    } catch { /* Storage is unavailable. Keep the level in memory. */ }
+  }, [changeVolume]);
+
+  useEffect(() => {
+    if (ready) applyVolume();
+  }, [ready, applyVolume]);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== PLAYER_VOLUME_KEY) return;
+      try {
+        if (event.storageArea === localStorage) changeVolume(readVolume(event.newValue));
+      } catch { /* Storage is unavailable. */ }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [changeVolume]);
 
   const requestPlay = useCallback(() => {
     const item = selected.current;
@@ -127,7 +167,7 @@ export function usePodcastPlayer({
   const select = useCallback((episode: Episode, time: number, autoplay: boolean, demote = false) => {
     const audio = audioRef.current;
     if (!ready || !audio) return;
-    // Changing episodes mid-fade ends the sleep timer at full volume, as pausing does.
+    // Changing episodes mid-fade ends the sleep timer at the selected volume, as pausing does.
     cancelSleepFade();
     const old = selected.current;
     const previous = demote && old && !old.ending ? old.episode : undefined;
@@ -155,6 +195,7 @@ export function usePodcastPlayer({
       audio.defaultPlaybackRate = rate;
       audio.playbackRate = rate;
       audio.load();
+      applyVolume();
       if (item.autoplay) requestPlay();
     };
     if (!downloadsReady || downloadedEpisodes.some(d => d.id === episode.id)) {
@@ -162,7 +203,7 @@ export function usePodcastPlayer({
     } else {
       attach(null);
     }
-  }, [ready, checkpoint, cancelSleepFade, downloadsReady, downloadedEpisodes, requestPlay]);
+  }, [ready, checkpoint, cancelSleepFade, downloadsReady, downloadedEpisodes, requestPlay, applyVolume]);
 
   // Initialize from state when it loads
   useEffect(() => {
@@ -378,7 +419,7 @@ export function usePodcastPlayer({
 
   return {
     currentEpisode, playingPodcast, isPlaying, currentTime, duration, audioRef, offer, hasRemoteOffer: !!remoteOffer, continueListening,
-    playbackReady: ready,
+    playbackReady: ready, volume, setVolume,
     playbackError, retry, togglePlay, skip, seek, formatTime, playEpisode, ...sleep,
     audioEvents: { onLoadedMetadata: onMetadata, onPlaying, onPause, onTimeUpdate, onEnded: handleEpisodeEnded,
       onWaiting: () => setIsPlaying(false), onEmptied: () => setIsPlaying(false), onError },

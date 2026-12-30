@@ -76,6 +76,8 @@ public class PlaybackService extends MediaSessionService {
     private MediaSession session;
     private EpisodeDownloads downloads;
     private SharedPreferences journal;
+    private SharedPreferences playerPreferences;
+    private float volume;
     private String profile;
     private Track current;
     private long revision;
@@ -95,7 +97,6 @@ public class PlaybackService extends MediaSessionService {
     @Nullable private String sleepEpisodeId;
     private boolean sleepFading;
     private long sleepFadeStartedAt;
-    private float sleepFadeVolume = 1;
 
     @Override
     public void onCreate() {
@@ -107,6 +108,10 @@ public class PlaybackService extends MediaSessionService {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
+        playerPreferences = getSharedPreferences("player_preferences", MODE_PRIVATE);
+        Object savedVolume = playerPreferences.getAll().get("playerVolume");
+        volume = savedVolume instanceof Number number ? clampVolume(number.doubleValue()) : 1;
+        player.setVolume(volume);
         sessionPlayer = new SessionPlayer(player);
         PendingIntent launch = PendingIntent.getActivity(this, 0,
             new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -164,7 +169,7 @@ public class PlaybackService extends MediaSessionService {
             @Override
             public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
                 if (!playWhenReady && !replacing) {
-                    // Pausing mid-fade, from any controller, ends the sleep timer at full volume.
+                    // Pausing mid-fade, from any controller, ends the sleep timer at the selected volume.
                     if (sleepFading) clearSleepTimer();
                     checkpoint(true);
                 }
@@ -273,6 +278,11 @@ public class PlaybackService extends MediaSessionService {
                 case "speed":
                     setSpeed(options.optString("episodeId"), options.optDouble("playbackSpeed", 1));
                     break;
+                case "volume":
+                    volume = clampVolume(options.optDouble("volume", 1));
+                    playerPreferences.edit().putFloat("playerVolume", volume).apply();
+                    applyVolume(SystemClock.elapsedRealtime());
+                    break;
                 case "sleep":
                     setSleepTimer(options);
                     break;
@@ -357,10 +367,19 @@ public class PlaybackService extends MediaSessionService {
         main.removeCallbacks(sleepCheck);
     }
 
+    private static float clampVolume(double value) {
+        return Double.isFinite(value) ? (float) Math.max(0, Math.min(1, value)) : 1;
+    }
+
+    private void applyVolume(long now) {
+        float fraction = sleepFading ? Math.max(0, 1 - (now - sleepFadeStartedAt) / (float) SLEEP_FADE_MS) : 1;
+        player.setVolume(volume * fraction);
+    }
+
     private void stopSleepFade() {
         if (!sleepFading) return;
         sleepFading = false;
-        player.setVolume(sleepFadeVolume);
+        player.setVolume(volume);
     }
 
     /** Checks while a timer needs watching. "End of episode" doesn't, because {@link #finishEpisode()} handles it. */
@@ -390,7 +409,6 @@ public class PlaybackService extends MediaSessionService {
             }
             float progress = (now - sleepFadeStartedAt) / (float) SLEEP_FADE_MS;
             if (progress >= 1) {
-                float volume = sleepFadeVolume;
                 // Clear the fade first, so the pause below isn't taken for a pause mid-fade.
                 sleepFading = false;
                 clearSleepTimer();
@@ -398,7 +416,7 @@ public class PlaybackService extends MediaSessionService {
                 player.setVolume(volume);
                 return;
             }
-            player.setVolume(sleepFadeVolume * (1 - progress));
+            applyVolume(now);
         } else if (sleepTimerExpired(now)) {
             if (current == null || !player.getPlayWhenReady()) {
                 clearSleepTimer();
@@ -406,7 +424,6 @@ public class PlaybackService extends MediaSessionService {
             }
             sleepFading = true;
             sleepFadeStartedAt = now;
-            sleepFadeVolume = player.getVolume();
         }
         scheduleSleepCheck();
     }
@@ -528,7 +545,7 @@ public class PlaybackService extends MediaSessionService {
     }
 
     private void select(@Nullable Track track, boolean autoplay) {
-        // Changing tracks mid-fade ends the sleep timer at full volume, as pausing does.
+        // Changing tracks mid-fade ends the sleep timer at the selected volume, as pausing does.
         if (sleepFading) clearSleepTimer();
         replacing = true;
         try {
@@ -686,7 +703,7 @@ public class PlaybackService extends MediaSessionService {
             .put("time", position() / 1000.0).put("duration", length() / 1000.0)
             .put("playing", player.isPlaying()).put("error", invalidSource || player.getPlayerError() != null)
             .put("changes", new JSONArray(pending.values())).put("revision", revision).put("urgent", urgent)
-            .put("sleep", sleepSnapshot());
+            .put("volume", volume).put("sleep", sleepSnapshot());
     }
 
     private static long milliseconds(double seconds) {

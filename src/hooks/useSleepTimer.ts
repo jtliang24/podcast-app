@@ -2,12 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import {
   SLEEP_TIMER_EXTENSION_MS, SLEEP_TIMER_FADE_MS, extend, shouldStop, sleepTimerLabel, startSleepTimer,
-} from '../services/sleepTimer';
-import type { SleepTimer, SleepTimerControls, SleepTimerOption } from '../services/sleepTimer';
+} from '../services/sleepTimer.ts';
+import type { SleepTimer, SleepTimerControls, SleepTimerOption } from '../services/sleepTimer.ts';
 
 interface Fade {
   startedAt: number;
-  volume: number;
   interval: number;
 }
 
@@ -16,7 +15,9 @@ interface Fade {
  * where timers are throttled but media events still fire. When the timer runs out, the volume fades out over
  * `SLEEP_TIMER_FADE_MS`, then `pause` stops playback through the normal pause path and the volume is restored.
  */
-export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, pause: () => void) {
+export function useSleepTimer(
+  audioRef: RefObject<HTMLAudioElement | null>, pause: () => void, volume: RefObject<number | null>,
+) {
   const [sleepTimer, setTimerState] = useState<SleepTimer | null>(null);
   const timer = useRef<SleepTimer | null>(null);
   const fade = useRef<Fade | null>(null);
@@ -28,14 +29,22 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
     setTimerState(next);
   }, []);
 
+  // A slider or storage change during a fade uses the remaining fraction immediately.
+  const applyVolume = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || volume.current === null) return;
+    const fraction = fade.current ? Math.max(0, 1 - (Date.now() - fade.current.startedAt) / SLEEP_TIMER_FADE_MS) : 1;
+    audio.volume = volume.current * fraction;
+  }, [audioRef, volume]);
+
   /** Stops fading and puts the volume back. */
   const abortFade = useCallback(() => {
     const current = fade.current;
     if (!current) return;
     fade.current = null;
     window.clearInterval(current.interval);
-    if (audioRef.current) audioRef.current.volume = current.volume;
-  }, [audioRef]);
+    applyVolume();
+  }, [applyVolume]);
 
   const stepFade = useCallback(() => {
     const current = fade.current;
@@ -43,7 +52,7 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
     if (!current) return;
     const progress = (Date.now() - current.startedAt) / SLEEP_TIMER_FADE_MS;
     if (audio && progress < 1) {
-      audio.volume = current.volume * Math.max(0, 1 - progress);
+      applyVolume();
       return;
     }
     // Clear the fade first, so the pause event below isn't taken for a user pause.
@@ -51,8 +60,8 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
     window.clearInterval(current.interval);
     update(null);
     pauseRef.current();
-    if (audio) audio.volume = current.volume;
-  }, [audioRef, update]);
+    applyVolume();
+  }, [audioRef, applyVolume, update]);
 
   /** Starts the fade once. Timers that run out while paused just end. */
   const fire = useCallback(() => {
@@ -62,7 +71,7 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
       update(null);
       return;
     }
-    fade.current = { startedAt: Date.now(), volume: audio.volume, interval: window.setInterval(() => stepFade(), 100) };
+    fade.current = { startedAt: Date.now(), interval: window.setInterval(() => stepFade(), 100) };
   }, [audioRef, stepFade, update]);
 
   useEffect(() => {
@@ -95,14 +104,14 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
     else if (shouldStop(timer.current, { now: Date.now(), position, episodeId })) fire();
   }, [fire, stepFade]);
 
-  /** Call before changing episodes. A timer that is fading out ends at full volume; other timers keep running. */
+  /** Call before changing episodes. A timer that is fading out ends at the selected volume; other timers keep running. */
   const cancelSleepFade = useCallback(() => {
     if (!fade.current) return;
     abortFade();
     update(null);
   }, [abortFade, update]);
 
-  /** Call from `onPause`. Pausing mid-fade, from the UI or elsewhere, ends the timer at full volume. */
+  /** Call from `onPause`. Pausing mid-fade, from the UI or elsewhere, ends the timer at the selected volume. */
   const onSleepPause = useCallback(() => {
     if (!audioRef.current?.ended) cancelSleepFade();
   }, [audioRef, cancelSleepFade]);
@@ -123,7 +132,7 @@ export function useSleepTimer(audioRef: RefObject<HTMLAudioElement | null>, paus
   }, [abortFade, update]);
 
   const controls: SleepTimerControls = { sleepTimer, setSleepTimer, extendSleepTimer, cancelSleepTimer };
-  return { controls, checkSleepTimer, onSleepPause, cancelSleepFade, endSleepTimerWithEpisode };
+  return { controls, applyVolume, checkSleepTimer, onSleepPause, cancelSleepFade, endSleepTimerWithEpisode };
 }
 
 /** The sleep button's label, or null without a timer. Re-renders about once a second while a `time` timer runs. */
