@@ -1,7 +1,8 @@
+import type { AlignmentSearch } from './transcriptAlignment';
 import type { TimingCorrection } from './transcripts';
 import type { SpokenPhrase } from './speechChunks';
 import type { Episode } from '../types';
-import { AndroidDownloads, isAndroid } from './android';
+import { AndroidDownloads, isAndroid } from './android.ts';
 
 const DB_NAME = 'podcast_downloads';
 const DB_VERSION = 2;
@@ -21,8 +22,19 @@ export interface Alignment {
   digest: string;
   duration: number;
   corrections: TimingCorrection[];
-  /** Speech through `duration` for continuing a partial alignment. */
+  search?: Omit<AlignmentSearch, 'duration' | 'corrections'>;
+  /** Legacy partial alignments restart with sampling on resume. */
   checkpoint?: SpokenPhrase[];
+}
+
+export function alignmentForTranscript(record: Alignment | undefined, digest: string | undefined) {
+  if (!record || record.digest !== digest) return;
+  const { search, duration, corrections } = record;
+  return {
+    saved: record,
+    paused: !!(record.checkpoint || search?.pending.length),
+    resume: search?.pending.length ? { ...search, duration, corrections } : undefined,
+  };
 }
 
 export interface GeneratedTranscript {

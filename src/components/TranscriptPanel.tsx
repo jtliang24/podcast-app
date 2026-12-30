@@ -365,21 +365,34 @@ function TranscriptView({
             disabled={!busy && analysis.disabled}
             onClick={busy ? analysis.cancel : analysis.start}
           >
-            {busy ? 'Cancel' : analysis.through !== undefined ? 'Resume' : 'Align transcript'}
+            {busy ? 'Cancel' : analysis.paused ? 'Resume' : 'Align transcript'}
           </button>
         )}
       </div>
       {timed && (
         <div role="status" className="mb-2 text-xs text-slate-400">
-          {busy ? `${analysis.generatedTranscript ? 'Generating' : 'Aligning'} transcript… ${analysis.progress}%`
-            : analysis.message || (analysis.through !== undefined ? 'Paused.'
+          {busy ? analysis.generatedTranscript ? `Generating transcript… ${analysis.progress}%` : 'Aligning transcript…'
+            : analysis.message || (analysis.paused ? 'Paused.'
             : analysis.generatedTranscript ? 'Generated on this device with Whisper.'
             : download.downloading ? 'Downloading audio…'
             : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
+            : analysis.search?.unresolved.length ? 'Alignment incomplete.'
+            : analysis.saved ? analysis.saved.corrections.length ? 'Transcript aligned.' : 'Speech matches the published timing.'
             : 'Uses a 32.2 MB speech model downloaded on first use.')}
           {analysis.through !== undefined && (
-            <span> {analysis.generatedTranscript ? 'Transcribed' : 'Analyzed'} through {formatTime(analysis.through)}.</span>
+            <span> Transcribed through {formatTime(analysis.through)}.</span>
           )}
+          {(analysis.search || analysis.probe) && (
+            <span> {analysis.search?.samples.length ?? 0} samples checked.</span>
+          )}
+          {analysis.probe && (
+            <span> Checking {formatTime(analysis.probe.start)}–{formatTime(analysis.probe.end)}.</span>
+          )}
+          {analysis.search?.unresolved.map(({ start, end }) => (
+            <span key={start} className="block text-amber-300">
+              Use manual sync for {formatTime(start)}–{formatTime(end)}.
+            </span>
+          ))}
           {analysis.otherSource && (
             <span className="block">These timings apply to the downloaded copy. Pause and sync a paragraph to adjust {download.sourceRevision === null ? 'this stream' : 'this playback'}.</span>
           )}

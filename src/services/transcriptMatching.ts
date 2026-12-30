@@ -16,16 +16,18 @@ interface Match {
 // A phrase must be unique in both copies. Repeated introductions and quoted ads are ambiguous.
 function phraseIndex(segments: readonly Segment[]) {
   const index = new Map<string, number | null>();
+  const prefixes: string[] = [];
   for (const segment of segments) {
-    if (segment.start === undefined) continue;
     const tokens = words(segment.text);
+    prefixes.push(tokens.slice(0, 4).join(' '));
+    if (segment.start === undefined) continue;
     for (let i = 0; i + 4 <= tokens.length; i++) {
       const phrase = tokens.slice(i, i + 4).join(' ');
       if (index.has(phrase)) index.set(phrase, null);
       else index.set(phrase, segment.start);
     }
   }
-  return index;
+  return { index, prefixes };
 }
 
 /** Estimate the start from the word position when a spoken phrase spans multiple published cues. */
@@ -73,38 +75,63 @@ function precedingCue(
 export function matchTranscript(
   segments: readonly Segment[], phrases: readonly SpokenPhrase[], partial = false,
 ): TimingCorrection[] {
-  const published = phraseIndex(segments);
-  const heard = spokenIndex(phrases);
-  const matches: Match[] = [];
-  for (const [cueIndex, cue] of segments.entries()) {
-    if (cue.start === undefined) continue;
-    const phrase = words(cue.text).slice(0, 4).join(' ');
-    const time = heard.get(phrase);
-    if (published.get(phrase) !== cue.start || time == null || !Number.isFinite(time)) continue;
-    matches.push({ cueIndex, cueStart: cue.start, offset: time - cue.start });
-  }
+  const runs = createTranscriptMatcher(segments)(phrases);
   const corrections: TimingCorrection[] = [];
   let offset = 0;
-  let confirmed = false;
-  for (let i = 1; i < matches.length; i++) {
-    const first = matches[i - 1];
-    const next = matches[i];
-    if (next.cueStart <= first.cueStart || next.cueStart - first.cueStart > 60) continue;
-    if (Math.abs(first.offset - next.offset) > 2) continue;
-    confirmed = true;
-    if (Math.abs(first.offset - offset) <= 2) continue;
-    // Use the local median to reduce the effect of imprecise timestamps on the first phrase.
-    const offsets = [first.offset, next.offset];
-    for (let j = i + 1; j < matches.length; j++) {
-      const candidate = matches[j];
-      if (candidate.cueStart - first.cueStart > 60 || Math.abs(candidate.offset - first.offset) > 2) break;
-      offsets.push(candidate.offset);
-    }
-    offsets.sort((a, b) => a - b);
-    offset = (offsets[Math.floor((offsets.length - 1) / 2)] + offsets[Math.floor(offsets.length / 2)]) / 2;
-    const cueStart = precedingCue(segments, phrases, first, offset);
+  for (const run of runs) {
+    if (Math.abs(run.offset - offset) <= 2) continue;
+    offset = run.offset;
+    const cueStart = segments[run.preceding ?? run.first].start!;
     corrections.push({ cueStart, mediaTime: cueStart + offset });
   }
-  if (!confirmed && !partial) throw new Error('Couldn’t find enough matching speech. Use manual sync.');
+  if (!runs.length && !partial) throw new Error('Couldn’t find enough matching speech. Use manual sync.');
   return corrections;
+}
+
+export interface MatchRun {
+  first: number;
+  last: number;
+  offset: number;
+  preceding?: number;
+}
+
+export function createTranscriptMatcher(segments: readonly Segment[]) {
+  const { index, prefixes } = phraseIndex(segments);
+  return (phrases: readonly SpokenPhrase[]): MatchRun[] => {
+    const heard = spokenIndex(phrases);
+    const matches: Match[] = [];
+    for (const [cueIndex, cue] of segments.entries()) {
+      if (cue.start === undefined) continue;
+      const phrase = prefixes[cueIndex];
+      const time = heard.get(phrase);
+      if (index.get(phrase) !== cue.start || time == null || !Number.isFinite(time)) continue;
+      matches.push({ cueIndex, cueStart: cue.start, offset: time - cue.start });
+    }
+    const runs: MatchRun[] = [];
+    for (let i = 0; i + 1 < matches.length; i++) {
+      const first = matches[i];
+      let low = first.offset;
+      let high = first.offset;
+      let last = first;
+      const offsets = [first.offset];
+      for (let j = i + 1; j < matches.length; j++) {
+        const candidate = matches[j];
+        if (candidate.cueStart <= last.cueStart || candidate.cueStart - last.cueStart > 60) break;
+        if (candidate.offset < high - 2 || candidate.offset > low + 2) break;
+        low = Math.min(low, candidate.offset);
+        high = Math.max(high, candidate.offset);
+        offsets.push(candidate.offset);
+        last = candidate;
+      }
+      if (offsets.length < 2) continue;
+      // Use the local median to reduce the effect of imprecise timestamps on the first phrase.
+      offsets.sort((a, b) => a - b);
+      const offset = (offsets[Math.floor((offsets.length - 1) / 2)] + offsets[Math.floor(offsets.length / 2)]) / 2;
+      const run: MatchRun = { first: first.cueIndex, last: last.cueIndex, offset };
+      if (precedingCue(segments, phrases, first, offset) !== first.cueStart) run.preceding = first.cueIndex - 1;
+      runs.push(run);
+      i += offsets.length - 1;
+    }
+    return runs;
+  };
 }

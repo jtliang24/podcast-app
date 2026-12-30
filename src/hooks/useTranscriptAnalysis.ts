@@ -1,11 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Episode } from '../types';
 import { readCachedExtra } from '../services/extrasCache';
-import { clearAnalysis, getDownloadRevision, readAnalysis, saveAnalysis } from '../services/storageService';
-import type { Alignment, GeneratedTranscript } from '../services/storageService';
-import type { SpeechResult } from '../services/speechChunks';
-import { matchTranscript } from '../services/transcriptMatching';
-import { applyTimingCorrections, groupSegments } from '../services/transcripts';
+import { alignmentForTranscript, clearAnalysis, getDownloadRevision, readAnalysis, saveAnalysis } from '../services/storageService';
+import type { GeneratedTranscript } from '../services/storageService';
+import type { SpeechRange } from '../services/speech';
+import { alignTranscript } from '../services/transcriptAlignment';
+import { groupSegments } from '../services/transcripts';
 import type { PublishedTranscript } from './useTranscript';
 
 export interface TranscriptDownload {
@@ -28,7 +28,7 @@ interface Copy {
   revision: string;
   digest?: string;
   version?: string;
-  saved?: Alignment;
+  alignment?: ReturnType<typeof alignmentForTranscript>;
   generated?: GeneratedTranscript;
 }
 
@@ -46,15 +46,17 @@ export function useTranscriptAnalysis(
   const { text, timed, url } = published ?? {};
   const [copy, setCopy] = useState<Copy>();
   const [progress, setProgress] = useState<number>();
+  const [probe, setProbe] = useState<SpeechRange>();
   const [message, setMessage] = useState('');
   const job = useRef<AbortController | undefined>(undefined);
   const current = copy && copy.downloaded === downloaded && copy.text === text ? copy : undefined;
   const otherSource = !!current && sourceRevision !== undefined && sourceRevision !== current.revision;
-  const saved = otherSource ? undefined : current?.saved;
+  const alignment = current?.alignment;
+  const saved = otherSource ? undefined : alignment?.saved;
   const generated = current?.generated;
-  const resume = generated?.partial ? { duration: generated.duration, phrases: generated.segments }
-    : current?.saved?.checkpoint ? { duration: current.saved.duration, phrases: current.saved.checkpoint }
-    : undefined;
+  const resume = generated?.partial ? { duration: generated.duration, phrases: generated.segments } : undefined;
+  const search = alignment?.saved.search;
+  const paused = !!resume || alignment?.paused;
   const generatedTranscript = useMemo(() => {
     if (!generated?.segments.length) return;
     const { segments } = generated;
@@ -68,6 +70,7 @@ export function useTranscriptAnalysis(
   useLayoutEffect(() => {
     setMessage('');
     setProgress(undefined);
+    setProbe(undefined);
     setCopy(undefined);
     if (!downloaded || timed === false) return;
     let disposed = false;
@@ -79,9 +82,9 @@ export function useTranscriptAnalysis(
       if (!revision) throw new Error('Download unavailable.');
       const record = await readAnalysis(downloaded.id, revision);
       if (disposed) return;
-      const saved = record && 'digest' in record && record.digest === digest ? record : undefined;
+      const alignment = alignmentForTranscript(record && 'digest' in record ? record : undefined, digest);
       const generated = text === undefined && record && 'segments' in record ? record : undefined;
-      setCopy({ downloaded, text, revision, digest, saved, generated, version: record?.version });
+      setCopy({ downloaded, text, revision, digest, alignment, generated, version: record?.version });
     })().catch(() => {
       if (!disposed) setMessage('Couldn’t access the downloaded copy.');
     });
@@ -116,43 +119,40 @@ export function useTranscriptAnalysis(
       if (job.current === controller) {
         job.current = undefined;
         setProgress(undefined);
+        setProbe(undefined);
       }
     };
     signal.addEventListener('abort', finish, { once: true });
-    const save = async ({ duration, phrases }: SpeechResult, complete: boolean) => {
-      signal.throwIfAborted();
+    try {
+      const { recognizeSpeech, withSpeechSamples } = await import('../services/speech');
       if (!published) {
-        if (complete && !phrases.length) throw new Error('Couldn’t find speech in this episode.');
-        const generated = { id: episode.id, revision, duration, segments: phrases, partial: !complete };
-        version = await saveAnalysis(generated, signal, version);
-        if (!signal.aborted) setCopy({ ...current, generated, version });
+        await recognizeSpeech(episode.id, revision, signal, percent => {
+          if (!signal.aborted) setProgress(percent);
+        }, resume, async ({ duration, phrases }, complete) => {
+          signal.throwIfAborted();
+          if (complete && !phrases.length) throw new Error('Couldn’t find speech in this episode.');
+          const generated = { id: episode.id, revision, duration, segments: phrases, partial: !complete };
+          version = await saveAnalysis(generated, signal, version);
+          if (!signal.aborted) setCopy({ ...current, generated, version });
+        });
         return;
       }
-      const { segments, group, url } = published;
       if (!digest) throw new Error('The transcript changed. Reopen it to try again.');
-      // Match the accumulated speech so a pair of cues can span a chunk boundary.
-      let corrections = matchTranscript(segments, phrases, !complete);
-      if (!applyTimingCorrections(segments, corrections, complete ? duration : 0, group)) {
-        if (complete) throw new Error('The timing is uncertain. Use manual sync.');
-        // Later matches can resolve an uncertain offset. Keep the speech for the next pass.
-        corrections = [];
-      }
-      // The cache can change independently of the open panel, including in another browser window.
-      const cached = await readCachedExtra(url);
-      if (cached !== undefined && await transcriptDigest(cached) !== digest) {
-        throw new Error('The transcript changed. Reopen it to try again.');
-      }
-      const alignment = { id: episode.id, revision, digest, duration, corrections, checkpoint: complete ? undefined : phrases };
-      version = await saveAnalysis(alignment, signal, version);
-      if (signal.aborted) return;
-      setCopy({ ...current, saved: alignment, version });
-      if (complete) setMessage(corrections.length ? 'Transcript aligned.' : 'Speech matches the published timing.');
-    };
-    try {
-      const { recognizeSpeech } = await import('../services/speech');
-      await recognizeSpeech(episode.id, revision, signal, percent => {
-        if (!signal.aborted) setProgress(percent);
-      }, resume, save);
+      await withSpeechSamples(episode.id, revision, signal, async (duration, sample) => {
+        await alignTranscript(published.segments, duration, alignment?.resume, signal, range => {
+          setProbe(range);
+          return sample(range);
+        }, async ({ duration, corrections, ...search }) => {
+          // The cache can change independently of the open panel, including in another browser window.
+          const cached = await readCachedExtra(published.url);
+          if (cached !== undefined && await transcriptDigest(cached) !== digest) {
+            throw new Error('The transcript changed. Reopen it to try again.');
+          }
+          const saved = { id: episode.id, revision, digest, duration, corrections, search };
+          version = await saveAnalysis(saved, signal, version);
+          if (!signal.aborted) setCopy({ ...current, alignment: alignmentForTranscript(saved, digest), version });
+        });
+      });
     } catch (error) {
       if (signal.aborted) return;
       setMessage(error instanceof Error ? error.message : 'Speech analysis failed.');
@@ -167,11 +167,12 @@ export function useTranscriptAnalysis(
     setMessage('');
     if (!saved || !current || !download) return;
     void clearAnalysis(download.episode.id).then(() => {
-      setCopy(old => old === current ? { ...current, saved: undefined, version: undefined } : old);
+      setCopy(old => old === current ? { ...current, alignment: undefined, version: undefined } : old);
     }).catch(() => setMessage('Couldn’t reset the saved timing.'));
   };
   return {
     saved, generatedTranscript, otherSource, progress, message, start, reset,
+    paused, probe, search,
     through: resume?.duration, generatedRevision: generated?.revision,
     cancel: () => job.current?.abort(),
     disabled: download?.downloading || (!!downloaded && !current),
