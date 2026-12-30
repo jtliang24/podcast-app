@@ -1,0 +1,65 @@
+import { Trash2 } from 'lucide-react';
+import type { AppState, Podcast, SubscriptionSortDirection, SubscriptionSortField } from '../types';
+
+export interface SubscriptionsProps {
+  state: AppState;
+  sortedSubscriptions: Podcast[];
+  onSubscriptionSortChange: (change: Pick<AppState, 'subscriptionSortField' | 'subscriptionSortDirection'>) => void;
+  selectedPodcast: Podcast | null;
+  selectPodcast: (podcast: Podcast) => void;
+  handleUnsubscribe: (feedUrl: string) => void;
+}
+
+export default function SubscriptionsView({
+  state, sortedSubscriptions, onSubscriptionSortChange, selectedPodcast, selectPodcast, handleUnsubscribe,
+}: SubscriptionsProps) {
+  const { subscriptionSortField = 'release-date', subscriptionSortDirection = 'descending' } = state;
+  const selectClass = 'min-w-0 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-xs text-slate-200';
+
+  return (
+    <>
+      <div className="grid grid-cols-[1.25fr_1fr] gap-2 border-b border-slate-800 px-3 py-2">
+        <select
+          aria-label="Sort podcasts by"
+          className={selectClass}
+          value={subscriptionSortField}
+          onChange={e => onSubscriptionSortChange({ subscriptionSortField: e.target.value as SubscriptionSortField })}
+        >
+          <option value="release-date">Release Date</option>
+          <option value="title">Title</option>
+          <option value="date-added">Date Added</option>
+          <option value="recently-played">Recently Played</option>
+        </select>
+        <select
+          aria-label="Podcast sort direction"
+          className={selectClass}
+          value={subscriptionSortDirection}
+          onChange={e => onSubscriptionSortChange({ subscriptionSortDirection: e.target.value as SubscriptionSortDirection })}
+        >
+          <option value="ascending">Ascending</option>
+          <option value="descending">Descending</option>
+        </select>
+      </div>
+
+      <div className="flex-1 overflow-y-auto custom-scrollbar">
+        {!sortedSubscriptions.length && (
+          <p className="p-4 text-sm text-slate-400">Search for a podcast to start your library.</p>
+        )}
+        {sortedSubscriptions.map(p => (
+          <div key={p.feedUrl} className="grid grid-cols-[minmax(0,1fr)_auto] items-center pr-2">
+            <button
+              onClick={() => selectPodcast(p)}
+              className={`min-w-0 text-left py-4 pl-4 pr-2 hover:bg-white/5 flex items-center gap-3 transition-colors ${selectedPodcast?.feedUrl === p.feedUrl ? 'bg-white/10' : ''}`}
+            >
+              <img src={p.artworkUrl} className="w-10 h-10 shrink-0 rounded shadow-lg bg-slate-800" alt="" />
+              <span className="min-w-0 truncate text-xs font-bold">{p.title}</span>
+            </button>
+            <button type="button" onClick={() => handleUnsubscribe(p.feedUrl)} aria-label={`Unsubscribe from ${p.title}`} className="grid h-11 w-11 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-red-400">
+              <Trash2 size={16} aria-hidden="true" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}

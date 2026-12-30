@@ -4,7 +4,7 @@ import { AndroidNavigation, isAndroid } from '../services/android';
 import type { Episode, Podcast } from '../types';
 
 export type Page =
-  | { kind: 'home' | 'downloads' | 'new-releases' | 'queue' }
+  | { kind: 'home' | 'downloads' | 'new-releases' | 'queue' | 'subscriptions' }
   | { kind: 'search'; query: string; results?: Podcast[] }
   | { kind: 'podcast'; podcast: Podcast; episodes?: Episode[]; visibleCount: number; error?: string; needsPodcastMetadata?: boolean }
   | { kind: 'episode'; episode: Episode; podcast: Podcast | null };
@@ -16,6 +16,7 @@ interface Entry {
   searchInput: string;
   windowScroll: number;
   contentScroll: number;
+  fromHomePanel?: boolean;
 }
 
 function createEntry(page: Page, depth: number, searchInput: string): Entry {
@@ -44,7 +45,7 @@ export function useAppNavigation(ready: boolean) {
   const mounted = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const queueButton = useRef<HTMLButtonElement>(null);
-  const restoreQueueFocus = useRef(false);
+  const restoreFocus = useRef<string | null>(null);
   const backPending = useRef(false);
   const queuedBacks = useRef(0);
   const [showLibrary, setDrawer] = useState(false);
@@ -72,10 +73,11 @@ export function useAppNavigation(ready: boolean) {
     setShowLibrary(false);
   }, [setShowLibrary]);
 
-  const goTo = useCallback((page: Page) => {
+  const goTo = useCallback((page: Page, origin?: 'home-panel') => {
     if (backPending.current) return;
     const previous = active.current.entry;
     const entry = createEntry(page, previous.depth + 1, page.kind === 'search' ? page.query : previous.searchInput);
+    entry.fromHomePanel = origin === 'home-panel';
     const previousQuery = page.kind === 'search' && previous.page.kind === 'search' ? previous.page.query : undefined;
     saveCurrentEntry(previousQuery);
     history.pushState({ ...history.state, podcastPage: { id: entry.id, depth: entry.depth } }, '');
@@ -131,7 +133,11 @@ export function useAppNavigation(ready: boolean) {
       const previous = active.current.entry;
       if (destination.id !== previous.id) {
         saveCurrentEntry();
-        restoreQueueFocus.current = previous.page.kind === 'queue' && destination.depth < previous.depth;
+        if (destination.depth < previous.depth) {
+          const child = entries.current[destination.depth + 1];
+          if (child?.fromHomePanel) restoreFocus.current = child.page.kind;
+          else if (child?.page.kind === 'queue') restoreFocus.current = 'player-queue';
+        }
         flushSync(() => activate(destination));
       }
       backPending.current = false;
@@ -157,8 +163,13 @@ export function useAppNavigation(ready: boolean) {
     const current = active.current.entry;
     if (contentRef.current) contentRef.current.scrollTop = current.contentScroll;
     window.scrollTo(0, current.windowScroll);
-    if (restoreQueueFocus.current) queueButton.current?.focus({ preventScroll: true });
-    restoreQueueFocus.current = false;
+    const target = restoreFocus.current;
+    if (target) {
+      const button = target === 'player-queue' ? queueButton.current
+        : contentRef.current?.querySelector<HTMLButtonElement>(`[data-home-panel="${target}"]`);
+      button?.focus({ preventScroll: true });
+      restoreFocus.current = null;
+    }
   }, [visit]);
 
   const syncAndroidBack = useCallback(() => {

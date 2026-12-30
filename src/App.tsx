@@ -12,13 +12,15 @@ import { AndroidFiles, isAndroid } from './services/android';
 import { fetchPodcastFeed, isPodcastFeedUrl, PrivateFeedError, searchPodcasts, parseOPML, generateOPML } from './services/podcastService';
 import { getPreferences, speedFor } from './services/preferences';
 import { withoutLegacyDownloadPreferences } from './services/downloadPreferences';
-import { latestEpisodeRelease, releaseDatesByPodcast } from './services/subscriptionSort';
+import { latestEpisodeRelease, releaseDatesByPodcast, sortSubscriptions } from './services/subscriptionSort';
 import { moveQueuedEpisode, normalizeState, queueEpisode, removeQueuedEpisode } from './services/playbackQueue';
 import type { Podcast, Episode, SortOrder, QueueEpisode, QueueTier } from './types';
 import { ArrowLeft, Loader2, FolderOpen, Plus, Cloud, X } from 'lucide-react';
 import { INITIAL_STATE } from './types';
 
 // Components
+import HomeView from './components/HomeView';
+import SubscriptionsView from './components/SubscriptionsView';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import PodcastPlayer from './components/PodcastPlayer';
@@ -161,6 +163,18 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
   } = useAppNavigation(ready);
   const listPage = page.kind === 'episode' ? previousPage : page;
   const viewMode = listPage?.kind === 'downloads' || listPage?.kind === 'new-releases' ? listPage.kind : 'search';
+  const {
+    subscriptions, subscriptionSortField = 'release-date', subscriptionSortDirection = 'descending',
+    podcastReleaseDates, podcastLastPlayed, newReleases, hidePlayedEpisodes, playedEpisodes,
+  } = state;
+  const sortedSubscriptions = useMemo(
+    () => sortSubscriptions(subscriptions, subscriptionSortField, subscriptionSortDirection,
+      podcastReleaseDates, podcastLastPlayed, newReleases),
+    [subscriptions, subscriptionSortField, subscriptionSortDirection, podcastReleaseDates, podcastLastPlayed, newReleases],
+  );
+  const filteredReleases = useMemo(() => (hidePlayedEpisodes['new-releases'] ?? true)
+    ? newReleases.filter(episode => !playedEpisodes[episode.id]) : newReleases,
+  [newReleases, hidePlayedEpisodes, playedEpisodes]);
   const queueOpen = page.kind === 'queue';
   const podcastPage = page.kind === 'podcast' ? page : null;
   const selectedPodcast = listPage?.kind === 'podcast' ? listPage.podcast : null;
@@ -803,20 +817,23 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
   const compressionIndicator = compressionProgress && storageMode === 'google-drive' && (
     <div className="flex justify-end px-6 pt-2"><div className="w-full max-w-sm"><SyncProgress progress={compressionProgress.work} /></div></div>
   );
+  const subscriptionList = {
+    state, sortedSubscriptions, selectPodcast, handleUnsubscribe,
+    selectedPodcast: viewMode === 'search' ? selectedPodcast : null,
+    onSubscriptionSortChange: (change: Pick<typeof state, 'subscriptionSortField' | 'subscriptionSortDirection'>) =>
+      void updateState(prev => ({ ...prev, ...change })),
+  };
   return withDriveSyncProgress(
     <div className="flex flex-1 select-none overflow-hidden bg-slate-950 font-sans text-white">
       <div className={queueOpen ? 'hidden' : showLibrary ? 'fixed inset-x-0 top-12 bottom-32 z-40 overflow-auto bg-slate-900 md:static md:block' : 'hidden md:block'}>
         <Sidebar
-          state={state}
-          onSubscriptionSortChange={change => void updateState(prev => ({ ...prev, ...change }))}
+          {...subscriptionList}
+          showSubscriptions={page.kind !== 'subscriptions'}
           viewMode={viewMode}
           setViewMode={mode => {
             setShowLibrary(false);
             if (page.kind !== mode) goTo({ kind: mode });
           }}
-          selectedPodcast={selectedPodcast}
-          selectPodcast={selectPodcast}
-          handleUnsubscribe={handleUnsubscribe}
         />
       </div>
       <main className={`min-w-0 flex-1 flex-col pb-44 md:pb-32 overflow-hidden ${queueOpen ? 'hidden' : 'flex'}`}>
@@ -886,13 +903,26 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
           error={(actionError?.visit === visit ? actionError.message : null) ?? podcastPage?.error ?? null}
         />
 
-        <div ref={contentRef} className="flex-1 overflow-y-auto p-8 custom-scrollbar">
+        <div ref={contentRef} className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
           {page.kind !== 'home' && page.kind !== 'episode' && !queueOpen && (
             <button type="button" onClick={back} className="mb-3 flex min-h-11 items-center gap-2 rounded text-sm font-semibold text-slate-300 hover:text-white">
               <ArrowLeft size={20} aria-hidden="true" /> Back
             </button>
           )}
-          {page.kind === 'episode' ? (
+          {page.kind === 'home' ? (
+            <HomeView
+              releases={filteredReleases}
+              refreshing={isRefreshingNewReleases}
+              waiting={waiting}
+              subscriptions={sortedSubscriptions}
+              onOpen={kind => goTo({ kind }, 'home-panel')}
+            />
+          ) : page.kind === 'subscriptions' ? (
+            <section className="mx-auto max-w-2xl">
+              <h1 className="mb-4 text-3xl font-black">Subscriptions</h1>
+              <SubscriptionsView {...subscriptionList} />
+            </section>
+          ) : page.kind === 'episode' ? (
             <EpisodeDescriptionView 
               episode={page.episode}
               podcast={selectedEpisodePodcast}
@@ -927,7 +957,8 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
               toggleEpisodePlayed={toggleEpisodePlayed}
             />
           ) : page.kind === 'new-releases' ? (
-            <NewReleasesView 
+            <NewReleasesView
+              filteredReleases={filteredReleases}
               state={state}
               isRefreshingNewReleases={isRefreshingNewReleases}
               loadNewReleases={loadNewReleases}
@@ -972,12 +1003,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
               handleSortChange={handleSortChange}
               loadMoreEpisodes={loadMoreEpisodes}
             />
-          ) : !offer && (
-            <div className="h-full flex flex-col items-center justify-center text-slate-500">
-               <Loader2 size={64} className="mb-4 opacity-5" />
-               <p className="text-lg font-bold opacity-20 text-center">Find something to listen to</p>
-            </div>
-          )}
+          ) : null}
         </div>
       </main>
 

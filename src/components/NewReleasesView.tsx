@@ -5,6 +5,7 @@ import EpisodeItem from './EpisodeItem';
 
 interface NewReleasesViewProps {
   state: AppState;
+  filteredReleases: Episode[];
   isRefreshingNewReleases: boolean;
   loadNewReleases: () => void;
   toggleHidePlayed: (contextId: string, hidden: boolean) => void;
@@ -22,6 +23,7 @@ interface NewReleasesViewProps {
 
 const NewReleasesView: React.FC<NewReleasesViewProps> = ({
   state,
+  filteredReleases,
   isRefreshingNewReleases,
   loadNewReleases,
   toggleHidePlayed,
@@ -36,10 +38,6 @@ const NewReleasesView: React.FC<NewReleasesViewProps> = ({
   addToQueue,
   toggleEpisodePlayed
 }) => {
-  const filteredReleases = state.newReleases.filter(e => 
-    !(state.hidePlayedEpisodes['new-releases'] ?? true) || !state.playedEpisodes[e.id]
-  );
-
   return (
     <div className="animate-in fade-in duration-500">
       <div className="flex justify-between items-center mb-8">
