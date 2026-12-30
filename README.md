@@ -170,10 +170,22 @@ transcript**. You can search the result and tap a paragraph in Now Playing to
 seek to it. The transcript stays on this device until the download is removed
 or replaced.
 
-Generation and alignment save progress in roughly five-minute chunks. The
-transcript grows as each chunk finishes, and alignment updates the timing as
-more matches become available. Cancel or close the transcript to stop. Reopen
-it and select **Resume** to continue from the last saved chunk.
+Generation saves progress in roughly five-minute chunks. For a timed transcript
+from the feed, **Align transcript** checks roughly one minute of audio at each
+end. Matching offsets let it skip the interior. When offsets differ, it searches
+between the matches for the first cue after each break. Each match needs two
+nearby cues with unique four-word phrases and offsets within two seconds.
+
+The search assumes the download only adds ads lasting at least one minute,
+with insertion points at least ten minutes apart. It checks up to half the
+episode, or one sample of up to a minute for episodes under two minutes.
+Silence, repeated phrases, edits and closely spaced breaks can leave timing
+uncertain. The panel shows the samples checked and any ranges that need manual
+sync. Confirmed corrections remain available.
+
+Cancel or close the transcript to stop. Reopen it and select **Resume** to
+continue from the last generation chunk or alignment sample. Older unfinished
+alignments restart with sampling. Completed alignments remain available.
 
 Generate transcript and Align transcript share the 32.2 MB multilingual Whisper
 Tiny Q5_1 model, downloaded on first use. A Web Worker or the Android app checks
