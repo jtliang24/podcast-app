@@ -19,6 +19,7 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
+  worker: { format: 'es' },
   server: {
     https: {},
     allowedHosts: true,
@@ -38,7 +39,7 @@ export default defineConfig(({ mode }) => ({
       generateSW: { navigateFallback: 'index.html' },
       // Cloudflare Access only admits requests that carry its cookie, which manifest requests omit by default.
       useCredentials: mode === 'online',
-      includeAssets: ['icons.svg'],
+      includeAssets: ['icons.svg', 'speech/speech.mjs', 'speech/speech.wasm'],
       manifest: mode === 'android' ? false : {
         name: 'Podcast Player',
         short_name: 'PodPlayer',

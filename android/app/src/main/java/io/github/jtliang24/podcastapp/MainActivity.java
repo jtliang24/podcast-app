@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PodcastPlaybackPlugin.class);
         registerPlugin(PodcastFilesPlugin.class);
         registerPlugin(PodcastDownloadsPlugin.class);
+        registerPlugin(PodcastSpeechPlugin.class);
         registerPlugin(PodcastConnectivityPlugin.class);
         registerPlugin(PodcastHttpPlugin.class);
         registerPlugin(PodcastDrivePlugin.class);

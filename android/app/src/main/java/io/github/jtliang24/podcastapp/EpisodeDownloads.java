@@ -14,6 +14,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -45,6 +46,31 @@ final class EpisodeDownloads {
             File audio = new File(directory(id), "audio");
             return audio.isFile() ? audio : null;
         }
+    }
+
+    // The audio file and its revision must refer to the same completed download.
+    record Source(File audio, String revision) {}
+
+    Source source(String id) {
+        synchronized (FILES) {
+            File file = audio(id);
+            if (file == null) return null;
+            AtomicFile revision = new AtomicFile(new File(directory(id), "revision"));
+            try {
+                if (revision.getBaseFile().isFile()) return new Source(file, PrivateFiles.read(revision));
+                String value = UUID.randomUUID().toString();
+                PrivateFiles.write(revision, value);
+                return new Source(file, value);
+            } catch (IOException exception) {
+                // A metadata write failure must still allow offline playback.
+                return new Source(file, null);
+            }
+        }
+    }
+
+    String revision(String id) {
+        Source source = source(id);
+        return source == null ? null : source.revision();
     }
 
     DownloadAttempt beginDownload(JSONObject episode) throws JSONException {
@@ -99,6 +125,7 @@ final class EpisodeDownloads {
                 File directory = directory(id);
                 if (!directory.isDirectory() && !directory.mkdir()) throw new IOException("Storage unavailable");
                 PrivateFiles.write(new AtomicFile(new File(directory, "episode.json")), episode.toString());
+                PrivateFiles.write(new AtomicFile(new File(directory, "revision")), UUID.randomUUID().toString());
                 if (!temporary.renameTo(new File(directory, "audio"))) throw new IOException("Could not save audio");
             }
         } finally {
@@ -139,6 +166,7 @@ final class EpisodeDownloads {
             File audio = new File(directory, "audio");
             if (audio.exists() && !audio.delete()) throw new IOException("Could not delete audio");
             new AtomicFile(new File(directory, "episode.json")).delete();
+            new AtomicFile(new File(directory, "revision")).delete();
             directory.delete();
         }
     }

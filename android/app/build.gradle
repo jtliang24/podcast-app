@@ -14,12 +14,24 @@ def media3Version = '1.11.1'
 android {
     namespace = "io.github.jtliang24.podcastapp"
     compileSdk = versions.compileSdkVersion
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     defaultConfig {
         applicationId = "io.github.jtliang24.podcastapp"
         minSdk = versions.minSdkVersion
         targetSdk = versions.targetSdkVersion
         versionCode = 9
         versionName = "0.3.0"
+        externalNativeBuild {
+            cmake {
+                arguments "-DCMAKE_BUILD_TYPE=Release"
+            }
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     androidResources {

@@ -1,3 +1,4 @@
+import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
 import React, { useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { 
@@ -20,16 +21,16 @@ interface EpisodeDescriptionViewProps {
   isCurrent: boolean;
   isPlaying: boolean;
   onAddToQueue: QueueEpisode;
-  onDownload: (e: Episode) => void;
   onDeleteDownload: (id: string) => void;
-  downloadStatus: 'none' | 'downloading' | 'downloaded';
+  transcriptDownload: TranscriptDownload;
 }
 
-/** The transcript of an episode that isn't playing, as text to read (Now Playing shows the playing one in sync). */
-function EpisodeTranscript({ episode }: { episode: Episode }) {
+/** The episode transcript for reading, with timings for the download. Now Playing follows the selected audio. */
+function EpisodeTranscript({ download }: { download: TranscriptDownload }) {
+  const { episode } = download;
   const transcript = useTranscript(episode);
   if (transcript.status === 'none') return <p className="text-sm text-slate-400">No transcript is available.</p>;
-  return <TranscriptPanel transcript={transcript} duration={episode.duration} formatTime={formatTime} className="h-[70dvh]" />;
+  return <TranscriptPanel transcript={transcript} download={download} duration={episode.duration} formatTime={formatTime} className="h-[70dvh]" />;
 }
 
 const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
@@ -41,10 +42,10 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   isCurrent,
   isPlaying,
   onAddToQueue,
-  onDownload,
   onDeleteDownload,
-  downloadStatus
+  transcriptDownload
 }) => {
+  const downloadStatus = transcriptDownload.downloaded ? 'downloaded' : transcriptDownload.downloading ? 'downloading' : 'none';
   const podcastTitle = podcast?.title?.trim();
   const description = useMemo(() => DOMPurify.sanitize(episode.description, {
     ALLOWED_TAGS: ['p', 'br', 'div', 'span', 'a', 'img', 'b', 'strong', 'i', 'em', 'u', 's', 'hr',
@@ -53,7 +54,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   }), [episode.description]);
   // Which episode's transcript is open, so it closes when another episode is shown.
   const [transcriptFor, setTranscriptFor] = useState<string | null>(null);
-  const hasTranscript = !isCurrent && !!pickTranscript(episode.transcripts, navigator.language);
+  const hasTranscript = !!pickTranscript(episode.transcripts, navigator.language);
   const showTranscript = hasTranscript && transcriptFor === episode.id;
   const dateStr = new Date(episode.pubDate).toLocaleDateString(undefined, {
     weekday: 'long',
@@ -138,7 +139,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
 
         {downloadStatus === 'none' && (
           <button 
-            onClick={() => onDownload(episode)}
+            onClick={() => transcriptDownload.onDownload(episode)}
             className="bg-slate-800 hover:bg-slate-700 text-white px-6 py-4 rounded-2xl font-bold flex items-center transition-all"
           >
             <ArrowDownToLine size={20} className="mr-2" />
@@ -179,7 +180,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
       {showTranscript && (
         <section id="episode-transcript" aria-labelledby="episode-transcript-heading" className="mb-12">
           <h2 id="episode-transcript-heading" className="text-xl font-bold mb-4 text-slate-200">Transcript</h2>
-          <EpisodeTranscript episode={episode} />
+          <EpisodeTranscript download={transcriptDownload} />
         </section>
       )}
 

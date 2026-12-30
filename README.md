@@ -162,6 +162,22 @@ If the Access session expires while the app is open, the relays return a
 sign-in redirect. The app treats that as a failed source and tries the next
 one; reopen the app and sign in to restore the relay.
 
+## Transcript alignment
+
+Align transcript downloads the 32.2 MB multilingual Whisper Tiny Q5_1 model
+on request. A Web Worker or the Android app checks its SHA-256 before loading
+it and processes the downloaded audio locally. See the [license notices](public/licenses/NOTICE.txt).
+
+The web bundle includes a single-threaded WebAssembly build in `public/speech/`.
+To rebuild it after editing the shared C++ code, activate Emscripten 4.0.23 and
+install CMake and Ninja. Run the following from the repository root.
+
+```bash
+emcmake cmake -S android/app/src/main/cpp -B build/speech -G Ninja -DCMAKE_BUILD_TYPE=Release -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm
+cmake --build build/speech --target speech
+cp build/speech/speech.mjs build/speech/speech.wasm public/speech/
+```
+
 ## Android APK
 
 The APK requires Android 12 (API 31) or later and an up-to-date Android System
@@ -171,11 +187,14 @@ Android devices, use the web app in a browser that supports the PWA.
 ### Build a debug APK
 
 Install Node.js 24 or newer, JDK 21, Android SDK Platform 37.0, and Android SDK
-Build-Tools 36.0.0. Set `JAVA_HOME` to the JDK path. Set
+Build-Tools 36.0.0, NDK 27.2.12479018, and CMake 3.22.1. Set `JAVA_HOME` to the JDK path. Set
 `ANDROID_HOME`, or set `sdk.dir` in `android/local.properties`, to the SDK path.
 Capacitor Core, CLI, and Android are pinned to 9.2.0. The project includes the
 Gradle 9.8.2 wrapper.
 [Capacitor Android setup](https://capacitorjs.com/docs/getting-started/environment-setup)
+
+Install the native build tools with `sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"`.
+CMake fetches the pinned whisper.cpp source and verifies its SHA-256 at build time.
 
 Run these commands from the repository root.
 

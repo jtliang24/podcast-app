@@ -44,6 +44,12 @@ public class PodcastDownloadsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void revision(PluginCall call) {
+        String revision = storage.revision(call.getString("id"));
+        call.resolve(new JSObject().put("revision", revision == null ? org.json.JSONObject.NULL : revision));
+    }
+
+    @PluginMethod
     public void remove(PluginCall call) {
         try {
             storage.remove(call.getString("id"));

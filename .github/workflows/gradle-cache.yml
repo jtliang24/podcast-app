@@ -54,9 +54,12 @@ jobs:
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ||
                 ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ||
-                ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+                ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ||
+                ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ||
+                ! -f "$ANDROID_HOME/ndk/27.2.12479018/source.properties" ]]; then
             sdkmanager --sdk_root="$ANDROID_HOME" --install \
-              'platforms;android-37.0' 'build-tools;36.0.0'
+              'platforms;android-37.0' 'build-tools;36.0.0' \
+              'cmake;3.22.1' 'ndk;27.2.12479018'
           fi
 
       # Builds the unsigned release variant to resolve the release dependencies.

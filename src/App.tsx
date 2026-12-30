@@ -257,6 +257,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     playEpisode,
     volume,
     playbackSource,
+    sourceRevision,
     setVolume,
     sleepTimer,
     setSleepTimer,
@@ -820,6 +821,10 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
   const compressionIndicator = compressionProgress && storageMode === 'google-drive' && (
     <div className="flex justify-end px-6 pt-2"><div className="w-full max-w-sm"><SyncProgress progress={compressionProgress.work} /></div></div>
   );
+  const transcriptDownload = (episode: Episode) => ({
+    episode, downloaded: downloadedEpisodes.find(item => item.id === episode.id),
+    downloading: downloadingIds.has(episode.id), onDownload: handleDownload,
+  });
   const subscriptionList = {
     state, sortedSubscriptions, selectPodcast, handleUnsubscribe,
     selectedPodcast: viewMode === 'search' ? selectedPodcast : null,
@@ -936,13 +941,8 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
               isCurrent={currentEpisode?.id === page.episode.id}
               isPlaying={isPlaying}
               onAddToQueue={addToQueue}
-              onDownload={handleDownload}
               onDeleteDownload={handleDeleteDownload}
-              downloadStatus={
-                downloadedEpisodes.some(d => d.id === page.episode.id)
-                  ? 'downloaded' 
-                  : (downloadingIds.has(page.episode.id) ? 'downloading' : 'none')
-              }
+              transcriptDownload={transcriptDownload(page.episode)}
             />
           ) : page.kind === 'downloads' ? (
             <DownloadsView 
@@ -1045,6 +1045,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
         skipForwardSeconds={skipForwardSeconds}
         seek={seek}
         playbackSource={playbackSource}
+        transcriptDownload={currentEpisode ? { ...transcriptDownload(currentEpisode), sourceRevision } : undefined}
         volume={volume}
         setVolume={setVolume}
         speed={speed}

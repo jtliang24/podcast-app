@@ -39,6 +39,7 @@ export type AndroidSleepState =
 
 export interface AndroidPlaybackState {
   playbackSource: string;
+  sourceRevision: string | null;
   episode: Episode | null;
   time: number;
   duration: number;
@@ -110,6 +111,7 @@ export const AndroidFiles = registerPlugin<{
 export const AndroidDownloads = registerPlugin<{
   download(options: { episode: Episode }): Promise<void>;
   list(): Promise<{ episodes: Episode[] }>;
+  revision(options: { id: string }): Promise<{ revision: string | null }>;
   remove(options: { id: string }): Promise<void>;
   addListener(event: 'resume', listener: () => void): Promise<PluginListenerHandle>;
 }>('PodcastDownloads');

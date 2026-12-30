@@ -1,0 +1,8 @@
+The transcript alignment feature uses OpenAI Whisper Tiny (Q5_1) and whisper.cpp v1.9.6.
+The model and runtime are distributed under the MIT licenses in Whisper.txt and whisper.cpp.txt.
+https://github.com/openai/whisper
+https://github.com/ggml-org/whisper.cpp/tree/v1.9.6
+
+The browser decoder uses Mediabunny 1.66.8 by Vanilagy under the Mozilla Public License 2.0.
+See Mediabunny.txt. The unmodified source code is available at:
+https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz

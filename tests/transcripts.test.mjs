@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { matchTranscript } from '../src/services/transcriptMatching.ts';
 import {
   activeParagraph, applyTimingCorrections, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
   parseTranscript, pickTranscript, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
@@ -332,4 +333,66 @@ test('two voices in a single cue keep the same corrected time, including fractio
   const segments = [{ start: 3.6, speaker: 'Anna', text: 'A' }, { start: 3.6, speaker: 'Bob', text: 'B' }];
   const adjusted = applyTimingCorrections(segments, [{ cueStart: 3.6, mediaTime: 0.1 }], 10);
   assert.deepEqual(adjusted.map(p => p.start), [0.1, 0.1]);
+});
+
+test('speech matches locate both breaks before grouping, including a cue at a window boundary', () => {
+  const cues = [
+    { start: 0, end: 5, text: 'The first train arrived at the station.' },
+    { start: 5, end: 10, text: 'A family waited on the platform.' },
+    ...adBreakCues.slice(1),
+  ];
+  const shifts = [0, 0, 0, 30, 30, 30, 45, 45];
+  const speech = cues.map(({ text, start, end }, i) => ({
+    text: text.toUpperCase().replaceAll(' ', '  ').replace('.', '!'),
+    start: start + shifts[i], end: end + shifts[i],
+  }));
+  const corrections = matchTranscript(cues, speech);
+  assert.deepEqual(corrections, adBreaks);
+  assert.deepEqual(applyTimingCorrections(cues, corrections, 235).map(row => row.start), [0, 55, 90, 205, 225]);
+  assert.deepEqual(matchTranscript(cues, cues), []);
+});
+
+test('a single displaced match and ambiguous repeats cannot create a timing jump', () => {
+  const cues = [
+    { start: 0, end: 4, text: 'The first train arrived at the station.' },
+    { start: 5, end: 9, text: 'A family waited on the platform.' },
+    { start: 10, end: 14, text: 'The first train arrived at the station.' },
+    { start: 15, end: 19, text: 'Our journey began with a steep climb.' },
+    { start: 20, end: 24, text: 'We passed a field of wild flowers.' },
+  ];
+  const speech = cues.map(cue => ({ ...cue, start: cue.start === 5 ? 35 : cue.start }));
+  assert.deepEqual(matchTranscript(cues, speech), []);
+  assert.throws(() => matchTranscript(cues.slice(0, 3), speech), /manual sync/);
+  assert.throws(() => matchTranscript(cues.slice(3), [...cues.slice(3), ...cues.slice(3)]), /manual sync/);
+});
+
+test('speech matching supports scripts without spaces and follows negative timing shifts', () => {
+  const cues = [
+    { start: 30, end: 35, text: '駅に到着しました。' },
+    { start: 35, end: 40, text: '明日は雨が降ります。' },
+  ];
+  const speech = cues.map(cue => ({ ...cue, start: cue.start - 10, end: cue.end - 10 }));
+  assert.deepEqual(matchTranscript(cues, speech), [{ cueStart: 30, mediaTime: 20 }]);
+});
+
+test('neighboring timestamps correct early estimates and recover a misheard first line', () => {
+  const cues = [
+    ...adBreakCues.slice(2, 4),
+    { start: 75, text: 'White clouds covered the highest peak.' },
+    { start: 80, text: 'The forest was full of pine trees.' },
+    { start: 85, text: 'There was a bridge above the water.' },
+    ...adBreakCues.slice(5),
+    { start: 190, text: 'We stepped onto the crowded platform.' },
+    { start: 195, text: 'The station looked almost familiar.' },
+  ];
+  const offsets = [28, 28, 29, 29, 29, 45, 45, 44, 44];
+  const spoken = cues.map((cue, index) => ({
+    ...cue, start: cue.start + offsets[index], end: cue.start + offsets[index] + 5,
+  }));
+  spoken[5].text = 'The second trainer Ive from the North.';
+  const corrections = matchTranscript(cues, spoken);
+  assert.deepEqual(corrections, [{ cueStart: 60, mediaTime: 89 }, { cueStart: 180, mediaTime: 224 }]);
+  // The extra occurrence makes the approximate match ambiguous.
+  spoken.push({ ...spoken[5], start: 246 });
+  assert.equal(matchTranscript(cues, spoken)[1].cueStart, 185);
 });

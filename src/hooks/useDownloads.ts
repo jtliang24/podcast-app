@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { deleteDownload, downloadEpisode, getAllDownloadedEpisodes } from '../services/storageService';
+import { clearAlignment, deleteDownload, downloadEpisode, getAllDownloadedEpisodes } from '../services/storageService';
 import { isAndroid } from '../services/android';
+import { cancelEpisodeAnalysis } from './useTranscriptAlignment';
 import { pinExtras, unpinExtras, unpinExtrasExcept } from '../services/extrasCache';
 import {
   automaticDownloadCandidates, downloadPreferencesKey, initializeDownloadPreferences, readDownloadPreferences, saveDownloadPreferences,
@@ -73,6 +74,7 @@ export function useDownloadStorage() {
   const removeDownload = useCallback((id: string, refresh = true) => {
     const existing = removals.current.get(id);
     if (existing) return existing;
+    cancelEpisodeAnalysis(id);
     const removal = deleteDownload(id).then(async () => {
       void unpinExtras(id);
       if (!isAndroid) setDownloadedEpisodes(previous => previous.filter(episode => episode.id !== id));
@@ -101,11 +103,13 @@ export function useDownloadStorage() {
   }, [removeDownload]);
 
   const finishDownload = useCallback((id: string) => {
+    cancelEpisodeAnalysis(id);
     setFinishedIds(previous => previous.has(id) ? previous : new Set([...previous, id]));
     const attempt = active.current.get(id);
     if (attempt) attempt.discard = true;
     if (isAndroid) {
       void unpinExtras(id);
+      void clearAlignment(id).catch(console.error);
       return; // The playback service owns native cleanup.
     }
     if (!attempt) void removeFinished(id);

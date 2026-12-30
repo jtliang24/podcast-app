@@ -1,3 +1,4 @@
+import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, Ref } from 'react';
 import { ChevronDown, Pause, Play, Podcast as PodcastIcon, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react';
@@ -32,6 +33,7 @@ interface NowPlayingScreenProps extends PlaybackTimelineProps, VolumeControls {
   onClose: () => void;
   episode: Episode | null;
   playbackSource: string;
+  transcriptDownload?: TranscriptDownload;
   podcast: Podcast | undefined;
   onShowEpisode: (episode: Episode) => void;
   onShowPodcast?: () => void;
@@ -151,7 +153,7 @@ function PlayerVolume({ volume, setVolume }: VolumeControls) {
 }
 
 export default function NowPlayingScreen({
-  ref, open, onClose, episode, playbackSource, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, volume, setVolume, ...timeline
+  ref, open, onClose, episode, playbackSource, transcriptDownload, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, volume, setVolume, ...timeline
 }: NowPlayingScreenProps) {
   const podcastTitle = podcast?.title?.trim();
   const remaining = timeline.formatTime((timeline.duration - timeline.currentTime) / speed);
@@ -183,10 +185,11 @@ export default function NowPlayingScreen({
   const onManualChange = useCallback((next: TimingCorrection[]) => {
     setManual(text !== undefined && next.length ? { source, text, corrections: next } : undefined);
   }, [source, text]);
-  const transcriptPanel = (className: string) => transcript.status !== 'none' && (
+  const transcriptPanel = (className: string) => transcriptDownload && transcript.status !== 'none' && (
     <TranscriptPanel
       key={source}
       transcript={transcript}
+      download={transcriptDownload}
       currentTime={timeline.currentTime}
       duration={timeline.duration}
       manualSync={{ paused: !isPlaying, corrections, onChange: onManualChange }}

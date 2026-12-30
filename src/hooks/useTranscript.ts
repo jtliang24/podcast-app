@@ -15,7 +15,7 @@ export type TranscriptState =
   /** The file couldn't be fetched (and isn't cached), or had nothing readable. */
   | { status: 'error'; retry: () => void }
   /** `timed` when every paragraph has a start, so playback can follow along. */
-  | { status: 'ready'; text: string; segments: Segment[]; group: boolean; paragraphs: Segment[]; timed: boolean };
+  | { status: 'ready'; url: string; text: string; segments: Segment[]; group: boolean; paragraphs: Segment[]; timed: boolean };
 
 /** The transcript picked once an older copy's extras are resolved, tagged with the episode it belongs to. */
 interface Resolved {
@@ -104,7 +104,7 @@ export function useTranscript(episode: Episode | null, load = true): TranscriptS
   return useMemo((): TranscriptState => {
     if (!ref) return { status: 'none' };
     if (text === undefined) return load ? { status: 'loading' } : { status: 'available' };
-    if (!parsed?.paragraphs.length) return { status: 'error', retry };
-    return { status: 'ready', ...parsed };
-  }, [ref, text, load, parsed, retry]);
+    if (!parsed?.paragraphs.length || !url) return { status: 'error', retry };
+    return { status: 'ready', url, ...parsed };
+  }, [ref, text, load, parsed, retry, url]);
 }

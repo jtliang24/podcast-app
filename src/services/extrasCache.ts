@@ -194,7 +194,7 @@ function evict(transaction: IDBTransaction): void {
 }
 
 /** Returns the cached body and records the use, which rewrites only the file's entry. */
-function readFile(url: string): Promise<string | undefined> {
+export function readCachedExtra(url: string): Promise<string | undefined> {
   return transact<string>([ENTRIES_STORE, BODIES_STORE], 'readwrite', (transaction, result) => {
     const entries = transaction.objectStore(ENTRIES_STORE);
     const entry = entries.get(url);
@@ -248,7 +248,7 @@ export async function loadExtraFile(
   { type, privateSource = false, accept = acceptFor(type) }: ExtraLoadOptions,
 ): Promise<string | null> {
   try {
-    const cached = await readFile(url);
+    const cached = await readCachedExtra(url);
     if (cached !== undefined) return cached;
   } catch (error) {
     console.warn('Could not read cached episode extras.', error);

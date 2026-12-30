@@ -202,6 +202,7 @@ export function useAndroidPodcastPlayer({
   };
 
   return {
+    sourceRevision: playback?.sourceRevision ?? null,
     playbackSource: playback?.playbackSource ?? '',
     currentEpisode, playingPodcast, offer, hasRemoteOffer: !!remoteOffer, continueListening,
     isPlaying: playback?.playing ?? false,

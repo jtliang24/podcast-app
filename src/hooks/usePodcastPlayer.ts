@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import type { Episode, AppState, SkipInterval } from '../types';
-import { getAudioBlob } from '../services/storageService';
+import { getDownloadedAudio } from '../services/storageService';
 import { resumePoint } from '../services/driveSync';
 import type { ResumePoint } from '../services/driveSync';
 import type { StateUpdate } from '../services/profileChanges';
@@ -50,6 +50,7 @@ export function usePodcastPlayer({
   const [duration, setDuration] = useState(0);
   const [playbackError, setPlaybackError] = useState(false);
   const [remoteOffer, setRemoteOffer] = useState<ResumePoint | null>(null);
+  const [sourceRevision, setSourceRevision] = useState<string | null>(null);
   const [playbackSource, setPlaybackSource] = useState('');
   const audioRef = useRef<HTMLAudioElement>(null);
   const [volume, setVolumeState] = useState(() => {
@@ -181,15 +182,17 @@ export function usePodcastPlayer({
     initialized.current = true;
     setCurrentEpisode(episode);
     setPlaybackSource(crypto.randomUUID());
+    setSourceRevision(null);
     setCurrentTime(time);
     setDuration(episode.duration || 0);
     setPlaybackError(false);
     if (autoplay && old?.episode.id !== episode.id) checkpoint(true, { time, consume: true, demote: previous });
 
     // Preload audio metadata and saved position. A cold offline launch may precede the download list.
-    const attach = (blob: Blob | null) => {
+    const attach = (download: Awaited<ReturnType<typeof getDownloadedAudio>>) => {
       if (selected.current !== item || audioRef.current !== audio) return;
-      item.source = blob ? URL.createObjectURL(blob) : episode.audioUrl;
+      setSourceRevision(download?.revision ?? null);
+      item.source = download ? URL.createObjectURL(download.audioBlob) : episode.audioUrl;
       if (!item.source) { setPlaybackError(true); return; }
       audio.src = item.source;
       // load() resets the rate to the default rate, so set both.
@@ -201,7 +204,7 @@ export function usePodcastPlayer({
       if (item.autoplay) requestPlay();
     };
     if (!downloadsReady || downloadedEpisodes.some(d => d.id === episode.id)) {
-      void getAudioBlob(episode.id).then(attach, () => attach(null));
+      void getDownloadedAudio(episode.id).then(attach, () => attach(null));
     } else {
       attach(null);
     }
@@ -383,6 +386,7 @@ export function usePodcastPlayer({
     audio.load();
     if (item.source.startsWith('blob:')) URL.revokeObjectURL(item.source);
     item.source = '';
+    setSourceRevision(null);
     if (autoRemoveFinishedDownloads) finishDownload(episode.id);
     // Read the latest queue and persist the handoff and completion together.
     let next: ResumePoint | undefined;
@@ -421,7 +425,7 @@ export function usePodcastPlayer({
 
   return {
     currentEpisode, playingPodcast, isPlaying, currentTime, duration, audioRef, offer, hasRemoteOffer: !!remoteOffer, continueListening,
-    playbackReady: ready, volume, setVolume, playbackSource,
+    playbackReady: ready, volume, setVolume, playbackSource, sourceRevision,
     playbackError, retry, togglePlay, skip, seek, formatTime, playEpisode, ...sleep,
     audioEvents: { onLoadedMetadata: onMetadata, onPlaying, onPause, onTimeUpdate, onEnded: handleEpisodeEnded,
       onWaiting: () => setIsPlaying(false), onEmptied: () => setIsPlaying(false), onError },

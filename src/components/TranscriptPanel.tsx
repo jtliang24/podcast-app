@@ -1,3 +1,5 @@
+import { useTranscriptAlignment } from '../hooks/useTranscriptAlignment';
+import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Loader2, LocateFixed, MoreHorizontal } from 'lucide-react';
@@ -19,8 +21,7 @@ interface TranscriptPanelProps {
   /** With `seek`, a timed transcript follows playback and tapping a paragraph seeks to it. */
   currentTime?: number;
   duration: number;
-  automaticCorrections?: TimingCorrection[];
-  onResetSync?: () => void;
+  download: TranscriptDownload;
   manualSync?: {
     paused: boolean;
     corrections?: TimingCorrection[];
@@ -203,9 +204,13 @@ function scrollWithin(container: HTMLElement, find: () => HTMLElement | null, sm
 }
 
 function TranscriptView({
-  transcript, currentTime, seek, formatTime, duration, manualSync, automaticCorrections, onResetSync,
+  transcript, download, currentTime, seek, formatTime, duration: playerDuration, manualSync,
 }: TranscriptPanelProps & { transcript: Extract<TranscriptState, { status: 'ready' }> }) {
   const { timed, segments, group } = transcript;
+  const alignment = useTranscriptAlignment(transcript, download);
+  const automaticCorrections = alignment.saved?.corrections;
+  const duration = seek ? playerDuration : alignment.saved?.duration ?? playerDuration;
+  const busy = alignment.progress !== undefined;
   const manual = manualSync?.corrections;
   const [invalidSync, setInvalidSync] = useState(false);
   const paragraphs = useMemo(() => {
@@ -329,7 +334,7 @@ function TranscriptView({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div role="search" className="flex items-center gap-1 pb-2">
+      <div role="search" className="flex flex-wrap items-center gap-1 pb-2">
         <label htmlFor={searchId} className="sr-only">Search transcript</label>
         <input
           id={searchId}
@@ -344,7 +349,7 @@ function TranscriptView({
             if (!value.trim()) setSearchHold(false);
           }}
           onKeyDown={onSearchKey}
-          className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-400 focus:outline-none"
+          className="min-w-28 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-400 focus:outline-none"
         />
         <span aria-live="polite" className="min-w-[4.5rem] text-center text-xs tabular-nums text-slate-400">
           {searching && (matches.length ? `${position} of ${matches.length}` : 'No matches')}
@@ -355,8 +360,29 @@ function TranscriptView({
         <button type="button" aria-label="Next match" disabled={matches.length === 0} onClick={() => step(1)} className="grid h-10 w-10 place-items-center rounded-full text-slate-300 enabled:hover:bg-slate-800 enabled:hover:text-white disabled:opacity-30">
           <ChevronDown size={20} aria-hidden="true" />
         </button>
+        {timed && (
+          <button
+            type="button"
+            className="min-h-10 rounded-lg bg-slate-800 px-3 text-sm font-semibold text-blue-200 hover:bg-slate-700 disabled:opacity-50"
+            disabled={!busy && alignment.disabled}
+            onClick={busy ? alignment.cancel : alignment.start}
+          >
+            {busy ? 'Cancel' : 'Align transcript'}
+          </button>
+        )}
       </div>
-      {timed && (Boolean(manual?.length || automaticCorrections?.length) || invalidSync) && (
+      {timed && (
+        <div role="status" className="mb-2 text-xs text-slate-400">
+          {busy ? `Aligning transcript… ${alignment.progress}%`
+            : download.downloading ? 'Downloading audio…'
+            : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
+            : alignment.message || 'Uses a 32.2 MB speech model downloaded on first use.'}
+          {alignment.otherSource && (
+            <span className="block">Alignment applies to the downloaded copy. Pause and sync a paragraph to adjust {download.sourceRevision === null ? 'this stream' : 'this playback'}.</span>
+          )}
+        </div>
+      )}
+      {timed && (Boolean(manual?.length || alignment.saved) || invalidSync) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           {invalidSync && <span role="alert" className="text-amber-300">This time would put the transcript out of order or outside the episode.</span>}
           <button
@@ -365,7 +391,7 @@ function TranscriptView({
             onClick={() => {
               setInvalidSync(false);
               changeManual?.([]);
-              onResetSync?.();
+              alignment.reset();
               resumeFollowing();
             }}
           >

@@ -31,7 +31,6 @@ import com.getcapacitor.JSObject;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -81,6 +80,7 @@ public class PlaybackService extends MediaSessionService {
     private String profile;
     private Track current;
     private String playbackSource = "";
+    private String sourceRevision;
     private long revision;
     private boolean hasPlayed;
     private long lastPlayed;
@@ -553,6 +553,7 @@ public class PlaybackService extends MediaSessionService {
             player.pause();
             current = track;
             playbackSource = java.util.UUID.randomUUID().toString();
+            sourceRevision = null;
             hasPlayed = false;
             lastPlayed = 0;
             invalidSource = false;
@@ -563,10 +564,11 @@ public class PlaybackService extends MediaSessionService {
             queue.removeIf(waiting -> waiting.id().equals(track.id()));
             player.setPlaybackSpeed((float) track.speed);
 
-            File file = downloads.audio(track.episode.optString("id"));
+            EpisodeDownloads.Source source = downloads.source(track.id());
+            if (source != null) sourceRevision = source.revision();
             Uri uri;
             try {
-                uri = file != null ? Uri.fromFile(file)
+                uri = source != null ? Uri.fromFile(source.audio())
                     : Uri.parse(NativeRequests.httpsUri(track.episode.optString("audioUrl")).toString());
             } catch (IllegalArgumentException ignored) {
                 invalidSource = true;
@@ -706,6 +708,7 @@ public class PlaybackService extends MediaSessionService {
             .put("playing", player.isPlaying()).put("error", invalidSource || player.getPlayerError() != null)
             .put("changes", new JSONArray(pending.values())).put("revision", revision).put("urgent", urgent)
             .put("playbackSource", playbackSource)
+            .put("sourceRevision", sourceRevision == null ? JSONObject.NULL : sourceRevision)
             .put("volume", volume).put("sleep", sleepSnapshot());
     }
 

@@ -1,3 +1,4 @@
+import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
 import React, { useRef, useState } from 'react';
 import { 
   RotateCcw, RotateCw, Pause, Play, List, Maximize2, Moon, Podcast as PodcastIcon
@@ -16,6 +17,7 @@ interface PodcastPlayerProps extends VolumeControls {
   onQueue: () => void;
   currentEpisode: Episode | null;
   playbackSource: string;
+  transcriptDownload?: TranscriptDownload;
   playingPodcast: Podcast | undefined;
   onShowEpisode: (episode: Episode) => void;
   onShowPodcast?: () => void;
@@ -56,6 +58,7 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   onQueue,
   currentEpisode,
   playbackSource,
+  transcriptDownload,
   playingPodcast,
   onShowEpisode,
   onShowPodcast,
@@ -192,6 +195,7 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
         onClose={() => setNowPlayingOpen(false)}
         episode={currentEpisode}
         playbackSource={playbackSource}
+        transcriptDownload={transcriptDownload}
         podcast={playingPodcast}
         onShowEpisode={episode => navigateFromNowPlaying(() => onShowEpisode(episode))}
         onShowPodcast={onShowPodcast ? () => navigateFromNowPlaying(onShowPodcast) : undefined}
