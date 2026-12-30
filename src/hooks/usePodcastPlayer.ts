@@ -50,6 +50,7 @@ export function usePodcastPlayer({
   const [duration, setDuration] = useState(0);
   const [playbackError, setPlaybackError] = useState(false);
   const [remoteOffer, setRemoteOffer] = useState<ResumePoint | null>(null);
+  const [playbackSource, setPlaybackSource] = useState('');
   const audioRef = useRef<HTMLAudioElement>(null);
   const [volume, setVolumeState] = useState(() => {
     if (!supportsVolume()) return null;
@@ -179,6 +180,7 @@ export function usePodcastPlayer({
     selected.current = item;
     initialized.current = true;
     setCurrentEpisode(episode);
+    setPlaybackSource(crypto.randomUUID());
     setCurrentTime(time);
     setDuration(episode.duration || 0);
     setPlaybackError(false);
@@ -419,7 +421,7 @@ export function usePodcastPlayer({
 
   return {
     currentEpisode, playingPodcast, isPlaying, currentTime, duration, audioRef, offer, hasRemoteOffer: !!remoteOffer, continueListening,
-    playbackReady: ready, volume, setVolume,
+    playbackReady: ready, volume, setVolume, playbackSource,
     playbackError, retry, togglePlay, skip, seek, formatTime, playEpisode, ...sleep,
     audioEvents: { onLoadedMetadata: onMetadata, onPlaying, onPause, onTimeUpdate, onEnded: handleEpisodeEnded,
       onWaiting: () => setIsPlaying(false), onEmptied: () => setIsPlaying(false), onError },

@@ -38,6 +38,7 @@ export type AndroidSleepState =
   | { mode: 'position'; until: number; episodeId: string };
 
 export interface AndroidPlaybackState {
+  playbackSource: string;
   episode: Episode | null;
   time: number;
   duration: number;

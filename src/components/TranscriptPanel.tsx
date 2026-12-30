@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Loader2, LocateFixed } from 'lucide-react';
-import { activeParagraph, findMatches } from '../services/transcripts';
-import type { Segment, TranscriptMatch } from '../services/transcripts';
+import { ChevronDown, ChevronUp, Loader2, LocateFixed, MoreHorizontal } from 'lucide-react';
+import { activeParagraph, applyTimingCorrections, findMatches, mergeTimingCorrections } from '../services/transcripts';
+import type { Segment, TimingCorrection, TranscriptMatch } from '../services/transcripts';
 import type { TranscriptState } from '../hooks/useTranscript';
 
 /**
@@ -18,6 +18,14 @@ interface TranscriptPanelProps {
   transcript: Exclude<TranscriptState, { status: 'none' }>;
   /** With `seek`, a timed transcript follows playback and tapping a paragraph seeks to it. */
   currentTime?: number;
+  duration: number;
+  automaticCorrections?: TimingCorrection[];
+  onResetSync?: () => void;
+  manualSync?: {
+    paused: boolean;
+    corrections?: TimingCorrection[];
+    onChange: (corrections: TimingCorrection[]) => void;
+  };
   seek?: (time: number) => void;
   formatTime: (time: number) => string;
   /** Sizes the panel; the paragraphs scroll inside it. */
@@ -34,6 +42,9 @@ interface RowProps {
   currentMatch?: TranscriptMatch;
   formatTime: (time: number) => string;
   onSelect?: (time: number) => void;
+  onSync?: (cueStart: number) => void;
+  showTimes: boolean;
+  duration: number;
 }
 
 function highlight(text: string, matches: TranscriptMatch[] | undefined, currentMatch: TranscriptMatch | undefined): ReactNode {
@@ -62,9 +73,12 @@ function highlight(text: string, matches: TranscriptMatch[] | undefined, current
  * One paragraph. Memoized: as playback moves on, only the rows that become or stop being active re-render,
  * and `content-visibility: auto` lets the browser skip laying out rows that are off screen.
  */
-const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, showSpeaker, matches, currentMatch, formatTime, onSelect }: RowProps) {
+const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, showSpeaker, matches, currentMatch, formatTime, onSelect, onSync, showTimes, duration }: RowProps) {
   const { start, speaker, text } = paragraph;
-  const seekable = onSelect !== undefined && start !== undefined;
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const seekable = onSelect !== undefined && start !== undefined && Number.isFinite(start)
+    && start >= 0 && (duration <= 0 || start <= duration);
+  const canSync = onSync !== undefined && start !== undefined;
   const time = start !== undefined ? formatTime(start) : undefined;
   return (
     <li
@@ -76,10 +90,10 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
       } : undefined}
       className={`rounded-lg px-3 py-2 [contain-intrinsic-size:auto_5rem] [content-visibility:auto] ${seekable ? 'cursor-pointer hover:bg-slate-800/60' : ''} ${active ? 'bg-slate-800 text-white' : 'text-slate-300'}`}
     >
-      {(showSpeaker || seekable) && (
+      {(showSpeaker || showTimes) && (
         <div className="mb-0.5 flex items-baseline gap-2 text-xs">
           {showSpeaker && <span className="font-semibold text-blue-300">{speaker}</span>}
-          {seekable && (
+          {seekable ? (
             <button
               type="button"
               aria-label={`Play from ${time}`}
@@ -91,10 +105,37 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
             >
               {time}
             </button>
+          ) : showTimes && <span className="tabular-nums text-slate-400">{time}</span>}
+          {canSync && (
+            <button
+              type="button"
+              className="ml-auto grid h-8 w-10 place-items-center rounded text-slate-300 hover:bg-slate-700"
+              aria-label={`Paragraph actions at ${time}`}
+              aria-expanded={actionsOpen}
+              onClick={event => {
+                event.stopPropagation();
+                setActionsOpen(open => !open);
+              }}
+            >
+              <MoreHorizontal size={18} aria-hidden="true" />
+            </button>
           )}
         </div>
       )}
       <p className="break-words leading-relaxed">{highlight(text, matches, currentMatch)}</p>
+      {canSync && actionsOpen && (
+        <button
+          type="button"
+          className="mt-2 rounded-lg bg-slate-700 px-3 py-2 text-sm font-semibold text-blue-200 hover:bg-slate-600"
+          onClick={event => {
+            event.stopPropagation();
+            setActionsOpen(false);
+            onSync(paragraph.cueStart ?? start);
+          }}
+        >
+          Sync this paragraph here
+        </button>
+      )}
     </li>
   );
 });
@@ -107,10 +148,13 @@ interface RowsProps {
   currentMatch?: TranscriptMatch;
   formatTime: (time: number) => string;
   onSelect?: (time: number) => void;
+  onSync?: (cueStart: number) => void;
+  showTimes: boolean;
+  duration: number;
 }
 
 /** The paragraph list. Memoized so time updates that don't change the active paragraph don't touch it. */
-const TranscriptRows = memo(function TranscriptRows({ paragraphs, active, showSpeaker, matchesByParagraph, currentMatch, formatTime, onSelect }: RowsProps) {
+const TranscriptRows = memo(function TranscriptRows({ paragraphs, active, showSpeaker, matchesByParagraph, currentMatch, formatTime, onSelect, onSync, showTimes, duration }: RowsProps) {
   return (
     <ol role="list" className="space-y-1">
       {paragraphs.map((paragraph, index) => (
@@ -124,6 +168,9 @@ const TranscriptRows = memo(function TranscriptRows({ paragraphs, active, showSp
           currentMatch={currentMatch?.paragraph === index ? currentMatch : undefined}
           formatTime={formatTime}
           onSelect={onSelect}
+          onSync={onSync}
+          showTimes={showTimes}
+          duration={duration}
         />
       ))}
     </ol>
@@ -155,13 +202,17 @@ function scrollWithin(container: HTMLElement, find: () => HTMLElement | null, sm
   }
 }
 
-function TranscriptView({ paragraphs, timed, currentTime, seek, formatTime }: {
-  paragraphs: Segment[];
-  timed: boolean;
-  currentTime?: number;
-  seek?: (time: number) => void;
-  formatTime: (time: number) => string;
-}) {
+function TranscriptView({
+  transcript, currentTime, seek, formatTime, duration, manualSync, automaticCorrections, onResetSync,
+}: TranscriptPanelProps & { transcript: Extract<TranscriptState, { status: 'ready' }> }) {
+  const { timed, segments, group } = transcript;
+  const manual = manualSync?.corrections;
+  const [invalidSync, setInvalidSync] = useState(false);
+  const paragraphs = useMemo(() => {
+    if (!timed || (!manual?.length && !automaticCorrections?.length)) return transcript.paragraphs;
+    const combined = mergeTimingCorrections(automaticCorrections ?? [], manual ?? []);
+    return applyTimingCorrections(segments, combined, duration, group) ?? transcript.paragraphs;
+  }, [timed, transcript.paragraphs, segments, group, duration, manual, automaticCorrections]);
   const searchId = useId();
   const [query, setQuery] = useState('');
   const [matchIndex, setMatchIndex] = useState(0);
@@ -244,6 +295,21 @@ function TranscriptView({ paragraphs, timed, currentTime, seek, formatTime }: {
     seekRef.current?.(time);
   }, [resumeFollowing]);
 
+  const changeManual = manualSync?.onChange;
+  const pausedTime = manualSync?.paused ? currentTime : undefined;
+  const syncParagraph = useCallback((cueStart: number) => {
+    if (!changeManual || pausedTime === undefined) return;
+    const next = mergeTimingCorrections(manual ?? [], [{ cueStart, mediaTime: pausedTime }]);
+    const combined = mergeTimingCorrections(automaticCorrections ?? [], next);
+    if (!applyTimingCorrections(segments, combined, duration, group)) {
+      setInvalidSync(true);
+      return;
+    }
+    setInvalidSync(false);
+    changeManual(next);
+    resumeFollowing();
+  }, [changeManual, pausedTime, manual, automaticCorrections, segments, duration, group, resumeFollowing]);
+
   const step = (delta: number) => {
     if (!matches.length || !currentMatch) return;
     const index = matches.indexOf(currentMatch);
@@ -290,6 +356,23 @@ function TranscriptView({ paragraphs, timed, currentTime, seek, formatTime }: {
           <ChevronDown size={20} aria-hidden="true" />
         </button>
       </div>
+      {timed && (Boolean(manual?.length || automaticCorrections?.length) || invalidSync) && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          {invalidSync && <span role="alert" className="text-amber-300">This time would put the transcript out of order or outside the episode.</span>}
+          <button
+            type="button"
+            className="rounded-lg px-2 py-1 text-blue-300 hover:bg-slate-800"
+            onClick={() => {
+              setInvalidSync(false);
+              changeManual?.([]);
+              onResetSync?.();
+              resumeFollowing();
+            }}
+          >
+            Reset sync
+          </button>
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         <div
           ref={containerRef}
@@ -313,6 +396,9 @@ function TranscriptView({ paragraphs, timed, currentTime, seek, formatTime }: {
             currentMatch={currentMatch}
             formatTime={formatTime}
             onSelect={synced ? onSelect : undefined}
+            onSync={synced && pausedTime !== undefined ? syncParagraph : undefined}
+            showTimes={timed}
+            duration={duration}
           />
         </div>
         {synced && (paused || searchHold) && active >= 0 && (
@@ -334,7 +420,7 @@ function TranscriptView({ paragraphs, timed, currentTime, seek, formatTime }: {
  * The episode transcript: loading and error states, then the paragraphs with search. A timed transcript
  * given `currentTime` and `seek` highlights and follows the paragraph playing now; untimed ones are plain text.
  */
-export default function TranscriptPanel({ transcript, currentTime, seek, formatTime, className = '' }: TranscriptPanelProps) {
+export default function TranscriptPanel({ transcript, className = '', ...props }: TranscriptPanelProps) {
   if (transcript.status === 'loading' || transcript.status === 'available') {
     return (
       <p role="status" className="flex items-center justify-center gap-2 py-8 text-sm text-slate-400">
@@ -353,13 +439,7 @@ export default function TranscriptPanel({ transcript, currentTime, seek, formatT
   }
   return (
     <div className={className}>
-      <TranscriptView
-        paragraphs={transcript.paragraphs}
-        timed={transcript.timed}
-        currentTime={currentTime}
-        seek={seek}
-        formatTime={formatTime}
-      />
+      <TranscriptView transcript={transcript} {...props} />
     </div>
   );
 }

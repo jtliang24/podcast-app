@@ -43,6 +43,8 @@ export function pickTranscript(list: TranscriptRef[] | undefined, language?: str
 
 /** One piece of a transcript: a cue, or a paragraph after grouping. Times are in seconds. */
 export interface Segment {
+  /** Published start of an adjusted paragraph, used when correcting it again. */
+  cueStart?: number;
   start?: number;
   end?: number;
   speaker?: string;
@@ -362,7 +364,7 @@ export const PARAGRAPH_LENGTH = 30;
  * together while the pause between them is under 2 s and the paragraph spans at most about 30 s. Untimed
  * segments pass through unchanged and end the paragraph before them. The input is not modified.
  */
-export function groupSegments(segments: readonly Segment[]): Segment[] {
+export function groupSegments(segments: readonly Segment[], breaks?: ReadonlySet<number>): Segment[] {
   const paragraphs: Segment[] = [];
   let current: Segment | undefined;
   for (const segment of segments) {
@@ -374,6 +376,7 @@ export function groupSegments(segments: readonly Segment[]): Segment[] {
     const end = segment.end ?? segment.start;
     if (
       current?.start !== undefined
+      && !breaks?.has(segment.start)
       && current.speaker === segment.speaker
       && segment.start - (current.end ?? current.start) < PARAGRAPH_GAP
       && end - current.start <= PARAGRAPH_LENGTH
@@ -394,8 +397,66 @@ export function groupSegments(segments: readonly Segment[]): Segment[] {
  */
 export function transcriptParagraphs(text: string, type: string, sanitizeHtml?: HtmlSanitizer): Segment[] {
   const segments = parseTranscript(text, type, sanitizeHtml);
+  return groupTranscriptCues(type) ? groupSegments(segments) : segments;
+}
+
+export function groupTranscriptCues(type: string): boolean {
   const format = transcriptFormat(type);
-  return format === 'text/html' || format === 'text/plain' ? segments : groupSegments(segments);
+  return format !== 'text/html' && format !== 'text/plain';
+}
+
+export interface TimingCorrection {
+  cueStart: number;
+  mediaTime: number;
+}
+
+/** A manual correction replaces an automatic match at the same published time. */
+export function mergeTimingCorrections(
+  automatic: readonly TimingCorrection[], manual: readonly TimingCorrection[],
+): TimingCorrection[] {
+  const byCue = new Map<number, TimingCorrection>();
+  for (const correction of automatic) byCue.set(correction.cueStart, correction);
+  for (const correction of manual) byCue.set(correction.cueStart, correction);
+  return [...byCue.values()].sort((a, b) => a.cueStart - b.cueStart);
+}
+
+/**
+ * Apply each anchor through the cue before the next one. Work from the published cues on every pass
+ * so adjusting a paragraph twice never compounds offsets. Reject the entire change if any cue would
+ * move backwards or outside the audio. Cues with the same published time can share a timestamp.
+ */
+export function applyTimingCorrections(
+  segments: readonly Segment[], corrections: readonly TimingCorrection[], duration: number, group = true,
+): Segment[] | null {
+  if (!corrections.length) return group ? groupSegments(segments) : [...segments];
+  const limit = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  const adjusted: Segment[] = [];
+  const breaks = new Set<number>();
+  let next = 0;
+  let offset = 0;
+  let previousCue = -1;
+  let previousTime = -1;
+  for (const segment of segments) {
+    const cueStart = segment.start;
+    if (cueStart === undefined || !Number.isFinite(cueStart) || cueStart < 0 || cueStart < previousCue) return null;
+    const anchor = corrections[next];
+    const matches = anchor?.cueStart === cueStart;
+    if (matches) {
+      if (cueStart === previousCue) return null;
+      offset = anchor.mediaTime - cueStart;
+      next++;
+    }
+    const start = cueStart === previousCue ? previousTime : matches ? anchor.mediaTime : cueStart + offset;
+    if (!Number.isFinite(start) || start < 0 || start > limit || start < previousTime) return null;
+    if (start === previousTime && cueStart !== previousCue) return null;
+    if (matches) breaks.add(start);
+    const end = segment.end === undefined ? undefined : Math.min(limit, segment.end + offset);
+    adjusted.push({ ...segment, cueStart, start, ...(end !== undefined ? { end } : {}) });
+    previousCue = cueStart;
+    previousTime = start;
+  }
+  if (next !== corrections.length) return null;
+  return group ? groupSegments(adjusted, breaks) : adjusted;
 }
 
 /** The index of the last paragraph that started at or before `time` (paragraphs sorted by start), or -1. */

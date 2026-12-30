@@ -256,6 +256,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     formatTime,
     playEpisode,
     volume,
+    playbackSource,
     setVolume,
     sleepTimer,
     setSleepTimer,
@@ -1043,6 +1044,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
         skipBackwardSeconds={skipBackwardSeconds}
         skipForwardSeconds={skipForwardSeconds}
         seek={seek}
+        playbackSource={playbackSource}
         volume={volume}
         setVolume={setVolume}
         speed={speed}

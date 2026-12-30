@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, Ref } from 'react';
 import { ChevronDown, Pause, Play, Podcast as PodcastIcon, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react';
 import type { Episode, Podcast, SkipInterval } from '../types';
@@ -16,6 +16,7 @@ import type { NowPlayingTab } from './NowPlayingTabs';
 import { useTranscript } from '../hooks/useTranscript';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import TranscriptPanel from './TranscriptPanel';
+import type { TimingCorrection } from '../services/transcripts';
 
 interface PlaybackTimelineProps {
   currentTime: number;
@@ -30,6 +31,7 @@ interface NowPlayingScreenProps extends PlaybackTimelineProps, VolumeControls {
   open: boolean;
   onClose: () => void;
   episode: Episode | null;
+  playbackSource: string;
   podcast: Podcast | undefined;
   onShowEpisode: (episode: Episode) => void;
   onShowPodcast?: () => void;
@@ -149,7 +151,7 @@ function PlayerVolume({ volume, setVolume }: VolumeControls) {
 }
 
 export default function NowPlayingScreen({
-  ref, open, onClose, episode, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, volume, setVolume, ...timeline
+  ref, open, onClose, episode, playbackSource, podcast, onShowEpisode, onShowPodcast, isPlaying, togglePlay, skip, skipBackwardSeconds, skipForwardSeconds, playbackError, retry, speed, hasSpeedOverride, onSpeed, onSpeedOverride, sleep, volume, setVolume, ...timeline
 }: NowPlayingScreenProps) {
   const podcastTitle = podcast?.title?.trim();
   const remaining = timeline.formatTime((timeline.duration - timeline.currentTime) / speed);
@@ -169,11 +171,25 @@ export default function NowPlayingScreen({
   // selected when chosen, or when it is the only one (no chapters, once they are loaded); see `NowPlayingTabs`.
   const transcriptVisible = wide || selectedTab === 'transcript' || (chapters.length === 0 && !chaptersPending);
   const transcript = useTranscript(shown, transcriptVisible);
+  // The dialog and its tabs can unmount independently of the audio. Keep corrections with this playback session.
+  const source = JSON.stringify([episode?.podcastId, episode?.id, episode?.audioUrl, playbackSource]);
+  const text = transcript.status === 'ready' ? transcript.text : undefined;
+  const [manual, setManual] = useState<{ source: string; text: string; corrections: TimingCorrection[] }>();
+  useEffect(() => {
+    setManual(previous => previous?.source === source && (text === undefined || previous.text === text)
+      ? previous : undefined);
+  }, [source, text]);
+  const corrections = manual?.source === source && manual.text === text ? manual.corrections : undefined;
+  const onManualChange = useCallback((next: TimingCorrection[]) => {
+    setManual(text !== undefined && next.length ? { source, text, corrections: next } : undefined);
+  }, [source, text]);
   const transcriptPanel = (className: string) => transcript.status !== 'none' && (
     <TranscriptPanel
-      key={episode ? `${episode.podcastId}\n${episode.id}` : ''}
+      key={source}
       transcript={transcript}
       currentTime={timeline.currentTime}
+      duration={timeline.duration}
+      manualSync={{ paused: !isPlaying, corrections, onChange: onManualChange }}
       seek={seekChapter}
       formatTime={timeline.formatTime}
       className={className}

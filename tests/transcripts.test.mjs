@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  activeParagraph, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, parseHtmlTranscript, parseTimestamp,
+  activeParagraph, applyTimingCorrections, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
   parseTranscript, pickTranscript, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
 } from '../src/services/transcripts.ts';
 
@@ -265,4 +265,71 @@ test('search finds case-insensitive matches in reading order', () => {
   ]);
   assert.deepEqual(findMatches(paragraphs, '.b ('), [{ paragraph: 2, start: 1, end: 5 }]);
   assert.deepEqual(findMatches(paragraphs, '  '), []);
+});
+
+const adBreakCues = [
+  { start: 0, end: 4, text: 'Introduction' },
+  { start: 55, end: 60, text: 'She opened the door to the carriage.' },
+  { start: 60, end: 65, text: 'Our journey began with a steep climb.' },
+  { start: 65, end: 70, text: 'We passed a field of wild flowers.' },
+  { start: 175, end: 180, text: 'We slowed down at the final curve.' },
+  { start: 180, end: 185, text: 'The second train arrived from the north.' },
+  { start: 185, end: 190, text: 'A woman lifted her red suitcase.' },
+];
+
+const adBreaks = [{ cueStart: 60, mediaTime: 90 }, { cueStart: 180, mediaTime: 225 }];
+
+test('two inserted breaks split grouped cues and change the seek and highlight times together', () => {
+  const original = structuredClone(adBreakCues);
+  const published = groupSegments(original);
+  assert.deepEqual(published.map(p => p.start), [0, 55, 175]);
+
+  const adjusted = applyTimingCorrections(adBreakCues, adBreaks, 235);
+  assert.deepEqual(adjusted.map(p => p.start), [0, 55, 90, 205, 225]);
+  assert.deepEqual(adjusted.map(p => p.end), [4, 60, 100, 210, 235]);
+  assert.equal(adjusted[activeParagraph(adjusted, 225)].cueStart, 180);
+  assert.equal(adjusted[activeParagraph(adjusted, 224)].start, 205);
+  assert.equal(adjusted[activeParagraph(adjusted, 90)].cueStart, 60);
+  assert.equal(adjusted[activeParagraph(adjusted, 89)].start, 55);
+  assert.equal(adjusted[activeParagraph(adjusted, 2)].start, 0);
+  assert.equal(findMatches(adjusted, 'journey')[0].paragraph, 2);
+  assert.deepEqual(adBreakCues, original);
+  assert.deepEqual(applyTimingCorrections(adBreakCues, [], 235), published);
+});
+
+test('manual sync can replace a match or add a negative offset until the next anchor', () => {
+  const manual = [{ cueStart: 60, mediaTime: 58 }, { cueStart: 65, mediaTime: 67 }];
+  const merged = mergeTimingCorrections(adBreaks, manual);
+  const adjusted = applyTimingCorrections(adBreakCues, merged, 235, false);
+  assert.deepEqual(adjusted.map(p => p.start), [0, 55, 58, 67, 177, 225, 230]);
+  assert.deepEqual(adjusted.map(p => p.cueStart), adBreakCues.map(p => p.start));
+  const shifted = applyTimingCorrections(adBreakCues, manual.slice(0, 1), 190);
+  assert.deepEqual(shifted.map(p => p.start), [0, 55, 58, 173]);
+  assert.equal(shifted[2].text, 'Our journey began with a steep climb. We passed a field of wild flowers.');
+});
+
+test('invalid anchors and shifted starts cannot become seek targets', () => {
+  for (const corrections of [
+    [{ cueStart: 60, mediaTime: 54 }],
+    [{ cueStart: 60, mediaTime: 55 }],
+    [{ cueStart: 60, mediaTime: 90 }],
+    [{ cueStart: 0, mediaTime: -1 }],
+    [{ cueStart: 65, mediaTime: Infinity }],
+    [{ cueStart: 60, mediaTime: NaN }],
+    [{ cueStart: 20, mediaTime: 30 }],
+    [...adBreaks].reverse(),
+    [adBreaks[0], adBreaks[0]],
+  ]) assert.equal(applyTimingCorrections(adBreakCues, corrections, 190), null);
+});
+
+test('a clean episode keeps published paragraphs and untimed text cannot be synced', () => {
+  const clean = [{ start: 0, end: 2, text: 'one' }, { start: 2, end: 5, text: 'two' }];
+  assert.deepEqual(applyTimingCorrections(clean, [], 5), groupSegments(clean));
+  assert.equal(applyTimingCorrections([{ text: 'one' }], [{ cueStart: 0, mediaTime: 3 }], 5), null);
+});
+
+test('two voices in a single cue keep the same corrected time, including fractional offsets', () => {
+  const segments = [{ start: 3.6, speaker: 'Anna', text: 'A' }, { start: 3.6, speaker: 'Bob', text: 'B' }];
+  const adjusted = applyTimingCorrections(segments, [{ cueStart: 3.6, mediaTime: 0.1 }], 10);
+  assert.deepEqual(adjusted.map(p => p.start), [0.1, 0.1]);
 });

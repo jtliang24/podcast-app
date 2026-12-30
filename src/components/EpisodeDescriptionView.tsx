@@ -29,7 +29,7 @@ interface EpisodeDescriptionViewProps {
 function EpisodeTranscript({ episode }: { episode: Episode }) {
   const transcript = useTranscript(episode);
   if (transcript.status === 'none') return <p className="text-sm text-slate-400">No transcript is available.</p>;
-  return <TranscriptPanel transcript={transcript} formatTime={formatTime} className="h-[70dvh]" />;
+  return <TranscriptPanel transcript={transcript} duration={episode.duration} formatTime={formatTime} className="h-[70dvh]" />;
 }
 
 const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({

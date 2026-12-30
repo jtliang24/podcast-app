@@ -15,6 +15,7 @@ interface PodcastPlayerProps extends VolumeControls {
   queueCount: number;
   onQueue: () => void;
   currentEpisode: Episode | null;
+  playbackSource: string;
   playingPodcast: Podcast | undefined;
   onShowEpisode: (episode: Episode) => void;
   onShowPodcast?: () => void;
@@ -54,6 +55,7 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   queueCount,
   onQueue,
   currentEpisode,
+  playbackSource,
   playingPodcast,
   onShowEpisode,
   onShowPodcast,
@@ -189,6 +191,7 @@ const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
         open={nowPlayingOpen}
         onClose={() => setNowPlayingOpen(false)}
         episode={currentEpisode}
+        playbackSource={playbackSource}
         podcast={playingPodcast}
         onShowEpisode={episode => navigateFromNowPlaying(() => onShowEpisode(episode))}
         onShowPodcast={onShowPodcast ? () => navigateFromNowPlaying(onShowPodcast) : undefined}

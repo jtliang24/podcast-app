@@ -80,6 +80,7 @@ public class PlaybackService extends MediaSessionService {
     private float volume;
     private String profile;
     private Track current;
+    private String playbackSource = "";
     private long revision;
     private boolean hasPlayed;
     private long lastPlayed;
@@ -551,6 +552,7 @@ public class PlaybackService extends MediaSessionService {
         try {
             player.pause();
             current = track;
+            playbackSource = java.util.UUID.randomUUID().toString();
             hasPlayed = false;
             lastPlayed = 0;
             invalidSource = false;
@@ -703,6 +705,7 @@ public class PlaybackService extends MediaSessionService {
             .put("time", position() / 1000.0).put("duration", length() / 1000.0)
             .put("playing", player.isPlaying()).put("error", invalidSource || player.getPlayerError() != null)
             .put("changes", new JSONArray(pending.values())).put("revision", revision).put("urgent", urgent)
+            .put("playbackSource", playbackSource)
             .put("volume", volume).put("sleep", sleepSnapshot());
     }
 

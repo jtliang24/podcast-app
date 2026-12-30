@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify';
 import type { Episode, TranscriptRef } from '../types';
 import { resolveExtras } from '../services/episodeExtras';
 import { loadEpisodeExtra } from '../services/extrasCache';
-import { pickTranscript, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG } from '../services/transcripts';
+import { groupSegments, groupTranscriptCues, parseTranscript, pickTranscript, TRANSCRIPT_HTML_CONFIG } from '../services/transcripts';
 import type { Segment } from '../services/transcripts';
 
 export type TranscriptState =
@@ -15,7 +15,7 @@ export type TranscriptState =
   /** The file couldn't be fetched (and isn't cached), or had nothing readable. */
   | { status: 'error'; retry: () => void }
   /** `timed` when every paragraph has a start, so playback can follow along. */
-  | { status: 'ready'; paragraphs: Segment[]; timed: boolean };
+  | { status: 'ready'; text: string; segments: Segment[]; group: boolean; paragraphs: Segment[]; timed: boolean };
 
 /** The transcript picked once an older copy's extras are resolved, tagged with the episode it belongs to. */
 interface Resolved {
@@ -90,18 +90,21 @@ export function useTranscript(episode: Episode | null, load = true): TranscriptS
   }, [key, attempt, needsFile, url, type]);
 
   // Parsed once per loaded file, even if the episode is hidden and shown again meanwhile.
-  const paragraphs = useMemo(
-    () => (typeof fetched?.text === 'string' ? transcriptParagraphs(fetched.text, fetched.type, sanitizeHtml) : undefined),
-    [fetched],
-  );
+  const file = useMemo(() => {
+    if (typeof fetched?.text !== 'string') return;
+    const segments = parseTranscript(fetched.text, fetched.type, sanitizeHtml);
+    const group = groupTranscriptCues(fetched.type);
+    const paragraphs = group ? groupSegments(segments) : segments;
+    return { text: fetched.text, segments, group, paragraphs, timed: segments.every(cue => cue.start !== undefined) };
+  }, [fetched]);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
   const text = current?.text;
-  const parsed = current ? paragraphs : undefined;
+  const parsed = current ? file : undefined;
 
   return useMemo((): TranscriptState => {
     if (!ref) return { status: 'none' };
     if (text === undefined) return load ? { status: 'loading' } : { status: 'available' };
-    if (!parsed?.length) return { status: 'error', retry };
-    return { status: 'ready', paragraphs: parsed, timed: parsed.every(paragraph => paragraph.start !== undefined) };
+    if (!parsed?.paragraphs.length) return { status: 'error', retry };
+    return { status: 'ready', ...parsed };
   }, [ref, text, load, parsed, retry]);
 }

@@ -6,7 +6,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default defineConfig(
-  { ignores: ['dist', 'dev-dist', 'android/**/build', 'android/app/src/main/assets/public'] },
+  { ignores: ['dist', 'dev-dist', 'android/**/build', 'android/sdk.local', 'android/app/src/main/assets/public'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ['**/*.{ts,tsx}'],
