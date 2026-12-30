@@ -6,6 +6,7 @@ import { CHUNK_SECONDS, stitchSpeech, WINDOW_SECONDS } from './speechChunks';
 import type { SpeechResult } from './speechChunks';
 
 export type SpeechMessage =
+  | { ready: number }
   | { progress: number }
   | { chunk: SpeechResult }
   | SpeechResult
@@ -13,15 +14,21 @@ export type SpeechMessage =
 
 export interface SpeechRequest {
   blob: Blob;
+  start?: number;
+}
+
+export interface SpeechRange {
   start: number;
+  end: number;
 }
 
 type ChunkHandler = (chunk: SpeechResult) => void;
 
 const AndroidSpeech = registerPlugin<{
   recognize(options: {
-    job: string; episodeId: string; revision: string; start: number; chunkSeconds: number; windowSeconds: number;
+    job: string; episodeId: string; revision: string; start?: number; chunkSeconds?: number; windowSeconds?: number;
   }): Promise<SpeechResult>;
+  sample(options: SpeechRange & { job: string }): Promise<SpeechResult>;
   cancel(options: { job: string }): Promise<void>;
   addListener(name: 'progress', handler: (event: { job: string; percent: number }) => void): Promise<PluginListenerHandle>;
   addListener(name: 'chunk', handler: (event: { job: string; chunk: SpeechResult }) => void): Promise<PluginListenerHandle>;
@@ -71,7 +78,7 @@ async function recognizeWeb(
       if ('progress' in data) onProgress(data.progress);
       else if ('chunk' in data) onChunk(data.chunk);
       else if ('error' in data) reject(new Error(data.error));
-      else resolve(data);
+      else if ('phrases' in data) resolve(data);
     };
     worker.onerror = () => reject(new Error('Speech analysis failed.'));
     worker.postMessage({ blob: download.audioBlob, start } satisfies SpeechRequest);
@@ -79,6 +86,53 @@ async function recognizeWeb(
     worker.terminate();
     signal.removeEventListener('abort', abort);
   });
+}
+
+/** Keep one decoder session and one loaded model for the entire search. */
+export async function withSpeechSamples(
+  episodeId: string, revision: string, signal: AbortSignal,
+  search: (duration: number, sample: (range: SpeechRange) => Promise<SpeechResult>) => Promise<void>,
+) {
+  signal.throwIfAborted();
+  if (isAndroid) {
+    const job = crypto.randomUUID();
+    const stop = () => void AndroidSpeech.cancel({ job }).catch(() => {});
+    signal.addEventListener('abort', stop);
+    try {
+      const { duration } = await AndroidSpeech.recognize({ job, episodeId, revision });
+      signal.throwIfAborted();
+      await search(duration, range => AndroidSpeech.sample({ job, ...range }));
+    } finally {
+      signal.removeEventListener('abort', stop);
+      if (!signal.aborted) stop();
+    }
+    return;
+  }
+  const download = await getDownloadedAudio(episodeId);
+  signal.throwIfAborted();
+  if (!download || download.revision !== revision) throw new Error('The download changed. Try again.');
+  const worker = new Worker(new URL('./speech.worker.ts', import.meta.url), { type: 'module' });
+  const request = (data: SpeechRequest | SpeechRange) => {
+    signal.throwIfAborted();
+    let abort: () => void;
+    return new Promise<SpeechResult>((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      worker.onmessage = ({ data }: MessageEvent<SpeechMessage>) => {
+        if ('error' in data) reject(new Error(data.error));
+        else if ('ready' in data) resolve({ duration: data.ready, phrases: [] });
+        else if ('phrases' in data) resolve(data);
+      };
+      worker.onerror = () => reject(new Error('Speech analysis failed.'));
+      worker.postMessage(data);
+    }).finally(() => signal.removeEventListener('abort', abort));
+  };
+  try {
+    const { duration } = await request({ blob: download.audioBlob });
+    await search(duration, request);
+  } finally {
+    worker.terminate();
+  }
 }
 
 /** Serialize writes even if the decoder finishes another chunk before IndexedDB commits. */

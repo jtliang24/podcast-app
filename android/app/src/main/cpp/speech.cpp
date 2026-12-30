@@ -87,6 +87,15 @@ struct Speech {
         return true;
     }
 
+    // A probe can seek backwards or overlap an earlier one. Keep the weights and
+    // language detection, but never carry PCM or window ownership across a seek.
+    bool finish() {
+        if (!recognize(true)) return false;
+        pcm.clear();
+        first = true;
+        return true;
+    }
+
     bool feed(const float *samples, int frames, int channels, int inputRate, double timestamp) {
         if (cancelled || inputRate <= 0 || channels <= 0 || frames < 0 || !std::isfinite(timestamp)) return false;
         int64_t start = std::llround(timestamp * rate);
@@ -135,7 +144,7 @@ Speech *speech_load(void *bytes, int size) {
 
 bool speech_feed(Speech *speech, float *samples, int frames, int channels, int inputRate, double timestamp) {
     speech->results.clear();
-    return samples ? speech->feed(samples, frames, channels, inputRate, timestamp) : speech->recognize(true);
+    return samples ? speech->feed(samples, frames, channels, inputRate, timestamp) : speech->finish();
 }
 
 int speech_count(Speech *speech) { return speech->results.size(); }
@@ -180,7 +189,7 @@ Java_io_github_jtliang24_podcastapp_PodcastSpeechPlugin_feed(
         bool ok = speech->feed(data, frames, channels, inputRate, timestamp);
         env->ReleaseFloatArrayElements(samples, data, JNI_ABORT);
         if (!ok) return false;
-    } else if (!speech->recognize(true)) {
+    } else if (!speech->finish()) {
         return false;
     }
     if (speech->results.empty()) return true;

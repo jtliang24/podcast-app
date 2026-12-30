@@ -52,8 +52,21 @@ public class PodcastSpeechPlugin extends Plugin {
     }
 
     @PluginMethod
+    public synchronized void sample(PluginCall call) {
+        Job job = active;
+        if (job == null || !job.sampling || !job.id.equals(call.getString("job"))) {
+            call.reject("Speech session unavailable.");
+            return;
+        }
+        worker.execute(() -> job.sample(call));
+    }
+
+    @PluginMethod
     public synchronized void cancel(PluginCall call) {
-        if (active != null && active.id.equals(call.getString("job"))) active.stop();
+        if (active != null && active.id.equals(call.getString("job"))) {
+            active.stop();
+            active = null;
+        }
         call.resolve();
     }
 
@@ -66,7 +79,11 @@ public class PodcastSpeechPlugin extends Plugin {
         final PluginCall call;
         final String id;
         private JSArray phrases = new JSArray();
+        private final boolean sampling;
         private final int start;
+        private long fromUs;
+        private long untilUs;
+        private long totalUs;
         private final int chunkSeconds;
         private final int windowSeconds;
         private int boundary;
@@ -79,6 +96,7 @@ public class PodcastSpeechPlugin extends Plugin {
         Job(PluginCall call) {
             this.call = call;
             id = call.getString("job", "");
+            sampling = !call.getData().has("start");
             start = call.getInt("start", 0);
             chunkSeconds = call.getInt("chunkSeconds", 300);
             windowSeconds = call.getInt("windowSeconds", 30);
@@ -89,6 +107,7 @@ public class PodcastSpeechPlugin extends Plugin {
             cancelled = true;
             if (context != 0) stopModel(context);
             if (connection != null) connection.disconnect();
+            if (sampling) worker.execute(this::release);
         }
 
         void check() throws IOException {
@@ -110,6 +129,52 @@ public class PodcastSpeechPlugin extends Plugin {
 
         @Override
         public void run() {
+            try {
+                analyze();
+                check();
+                call.resolve(new JSObject().put("phrases", phrases).put("duration", sampling ? totalUs / 1e6 : duration));
+            } catch (Exception | LinkageError ignored) {
+                boolean stopped = cancelled;
+                if (sampling) release();
+                call.reject(stopped ? "Speech analysis cancelled." : "Could not analyze this audio.");
+            } finally {
+                if (!sampling) release();
+            }
+        }
+
+        private void sample(PluginCall request) {
+            try {
+                check();
+                double from = request.getDouble("start", -1d);
+                double until = request.getDouble("end", -1d);
+                if (!(from >= 0 && until > from && until <= totalUs / 1e6 && until - from <= 60)) {
+                    throw new IOException("Invalid sample range.");
+                }
+                fromUs = Math.round(from * 1e6);
+                untilUs = Math.round(until * 1e6);
+                phrases = new JSArray();
+                duration = 0;
+                analyze();
+                check();
+                request.resolve(new JSObject().put("phrases", phrases).put("duration", until));
+            } catch (Exception | LinkageError ignored) {
+                release();
+                request.reject(cancelled ? "Speech analysis cancelled." : "Could not analyze this audio.");
+            }
+        }
+
+        private void release() {
+            synchronized (this) {
+                if (context != 0) freeModel(context);
+                context = 0;
+                cancelled = true;
+            }
+            synchronized (PodcastSpeechPlugin.this) {
+                if (active == this) active = null;
+            }
+        }
+
+        private void analyze() throws Exception {
             MediaExtractor extractor = new MediaExtractor();
             try {
                 EpisodeDownloads downloads = new EpisodeDownloads(getContext());
@@ -123,20 +188,9 @@ public class PodcastSpeechPlugin extends Plugin {
                     extractor.setDataSource(input.getFD());
                 }
                 if (!revision.equals(downloads.revision(episode))) throw new IOException("The download changed. Try again.");
-                analyze(extractor);
-                check();
-                call.resolve(new JSObject().put("phrases", phrases).put("duration", duration));
-            } catch (Exception | LinkageError ignored) {
-                call.reject(cancelled ? "Speech analysis cancelled." : "Could not analyze this audio.");
+                analyzeTrack(extractor);
             } finally {
                 extractor.release();
-                synchronized (this) {
-                    if (context != 0) freeModel(context);
-                    context = 0;
-                }
-                synchronized (PodcastSpeechPlugin.this) {
-                    active = null;
-                }
             }
         }
 
@@ -188,14 +242,19 @@ public class PodcastSpeechPlugin extends Plugin {
             }
         }
 
-        private void analyze(MediaExtractor extractor) throws Exception {
+        private void analyzeTrack(MediaExtractor extractor) throws Exception {
             if (start < 0 || chunkSeconds <= 0 || windowSeconds <= 0) throw new IOException("Invalid chunk range.");
             for (int track = 0; track < extractor.getTrackCount(); track++) {
                 MediaFormat format = extractor.getTrackFormat(track);
                 String mime = format.getString(MediaFormat.KEY_MIME);
                 if (mime == null || !mime.startsWith("audio/")) continue;
                 extractor.selectTrack(track);
-                if (start > 0) {
+                long durationUs = format.getLong(MediaFormat.KEY_DURATION, 0);
+                if (sampling) {
+                    if (durationUs <= 0) throw new IOException("Unknown audio duration.");
+                    totalUs = durationUs;
+                    if (untilUs > 0) extractor.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                } else if (start > 0) {
                     extractor.seekTo(Math.max(0, start - windowSeconds) * 1_000_000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
                 }
                 format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
@@ -203,19 +262,22 @@ public class PodcastSpeechPlugin extends Plugin {
                 if (decoder == null) break;
                 MediaCodec codec = MediaCodec.createByCodecName(decoder);
                 try {
+                    if (context == 0) {
+                        check();
+                        System.loadLibrary("speech");
+                        File weights = model();
+                        check();
+                        long loaded = loadModel(weights.getAbsolutePath());
+                        synchronized (this) {
+                            context = loaded;
+                        }
+                        if (context == 0) throw new IOException("Could not load speech model.");
+                        update(20);
+                    }
+                    if (sampling && untilUs == 0) return;
                     codec.configure(format, null, null, 0);
                     codec.start();
-                    check();
-                    System.loadLibrary("speech");
-                    File weights = model();
-                    check();
-                    long loaded = loadModel(weights.getAbsolutePath());
-                    synchronized (this) {
-                        context = loaded;
-                    }
-                    if (context == 0) throw new IOException("Could not load speech model.");
-                    update(20);
-                    decode(extractor, codec, format.getLong(MediaFormat.KEY_DURATION, 0));
+                    decode(extractor, codec, durationUs);
                     return;
                 } finally {
                     codec.release();
@@ -234,7 +296,8 @@ public class PodcastSpeechPlugin extends Plugin {
                     int index = codec.dequeueInputBuffer(10_000);
                     if (index >= 0) {
                         int size = extractor.readSampleData(codec.getInputBuffer(index), 0);
-                        done = size < 0;
+                        done = size < 0 || (sampling && extractor.getSampleTime() >= untilUs);
+                        if (done) size = 0;
                         codec.queueInputBuffer(index, 0, Math.max(0, size), done ? 0 : extractor.getSampleTime(),
                             done ? MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
                         if (!done) extractor.advance();
@@ -252,12 +315,19 @@ public class PodcastSpeechPlugin extends Plugin {
                         ByteBuffer buffer = codec.getOutputBuffer(index);
                         buffer.position(info.offset).limit(info.offset + info.size);
                         ShortBuffer data = buffer.order(ByteOrder.nativeOrder()).asShortBuffer();
-                        float[] samples = new float[data.remaining()];
+                        int frames = data.remaining() / channels;
+                        int first = sampling ? Math.max(0, (int) Math.ceil((fromUs - info.presentationTimeUs) * rate / 1e6)) : 0;
+                        int last = sampling ? Math.min(frames, (int) Math.floor((untilUs - info.presentationTimeUs) * rate / 1e6)) : frames;
+                        if (last <= first) continue;
+                        data.position(first * channels);
+                        float[] samples = new float[(last - first) * channels];
                         for (int i = 0; i < samples.length; ++i) samples[i] = data.get() / 32768f;
-                        if (!feed(context, samples, channels, rate, info.presentationTimeUs / 1e6, this)) {
+                        double timestamp = info.presentationTimeUs / 1e6 + (double) first / rate;
+                        if (!feed(context, samples, channels, rate, timestamp, this)) {
                             throw new IOException("Speech analysis failed.");
                         }
-                        duration = Math.max(duration, info.presentationTimeUs / 1e6 + (double) samples.length / channels / rate);
+                        if (sampling) continue;
+                        duration = Math.max(duration, timestamp + (double) frames / rate);
                         // Give the last Whisper window time to return phrases that started before the boundary.
                         while (duration >= boundary + windowSeconds) {
                             JSObject chunk = new JSObject().put("phrases", phrases).put("duration", boundary);
@@ -267,13 +337,13 @@ public class PodcastSpeechPlugin extends Plugin {
                         }
                         if (durationUs > 0) update(Math.min(99, 20 + (int) (80 * info.presentationTimeUs / durationUs)));
                     }
-                    eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                 } finally {
+                    eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     codec.releaseOutputBuffer(index, false);
                 }
             }
             check();
-            if (duration <= 0) throw new IOException("No audio.");
+            if (!sampling && duration <= 0) throw new IOException("No audio.");
             if (!feed(context, null, 0, 0, 0, this)) throw new IOException("Speech analysis failed.");
         }
     }
