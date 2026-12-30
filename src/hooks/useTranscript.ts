@@ -5,9 +5,21 @@ import { resolveExtras } from '../services/episodeExtras';
 import { loadEpisodeExtra } from '../services/extrasCache';
 import { groupSegments, groupTranscriptCues, parseTranscript, pickTranscript, TRANSCRIPT_HTML_CONFIG } from '../services/transcripts';
 import type { Segment } from '../services/transcripts';
+import { useTranscriptAnalysis } from './useTranscriptAnalysis';
+import type { TranscriptDownload } from './useTranscriptAnalysis';
+
+export interface PublishedTranscript {
+  status: 'ready';
+  url: string;
+  text: string;
+  segments: Segment[];
+  group: boolean;
+  paragraphs: Segment[];
+  timed: boolean;
+}
 
 export type TranscriptState =
-  /** The episode has no transcript the player can show (or none is known yet). */
+  /** The episode has no published transcript the player can show. */
   | { status: 'none' }
   /** The episode has a transcript, but it isn't loaded because `load` is off. */
   | { status: 'available' }
@@ -15,7 +27,7 @@ export type TranscriptState =
   /** The file couldn't be fetched (and isn't cached), or had nothing readable. */
   | { status: 'error'; retry: () => void }
   /** `timed` when every paragraph has a start, so playback can follow along. */
-  | { status: 'ready'; url: string; text: string; segments: Segment[]; group: boolean; paragraphs: Segment[]; timed: boolean };
+  | PublishedTranscript;
 
 /** The transcript picked once an older copy's extras are resolved, tagged with the episode it belongs to. */
 interface Resolved {
@@ -45,10 +57,10 @@ const episodeKey = (episode: Episode) =>
  * for an episode that is no longer current is dropped. A loaded transcript is kept while `load` is off, so
  * hiding and showing it again doesn't reload it.
  *
- * While the extras of an older copy are being resolved the state is `none`, so no tab flashes for episodes
- * that turn out to have no transcript; it becomes `available` (or `loading` with `load`) once one is known.
+ * While the extras of an older copy are being resolved the state is `loading`, so generation waits for
+ * the feed lookup. A known transcript becomes `available` (or `loading` with `load`).
  */
-export function useTranscript(episode: Episode | null, load = true): TranscriptState {
+function usePublishedTranscript(episode: Episode | null, load: boolean): TranscriptState {
   const [resolved, setResolved] = useState<Resolved | null>(null);
   const [fetched, setFetched] = useState<Fetched | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -102,9 +114,18 @@ export function useTranscript(episode: Episode | null, load = true): TranscriptS
   const parsed = current ? file : undefined;
 
   return useMemo((): TranscriptState => {
+    if (needsResolve && resolved?.key !== key) return { status: 'loading' };
     if (!ref) return { status: 'none' };
     if (text === undefined) return load ? { status: 'loading' } : { status: 'available' };
     if (!parsed?.paragraphs.length || !url) return { status: 'error', retry };
     return { status: 'ready', url, ...parsed };
-  }, [ref, text, load, parsed, retry, url]);
+  }, [needsResolve, resolved, key, ref, text, load, parsed, retry, url]);
+}
+
+export function useTranscript(download: TranscriptDownload | undefined, load = true) {
+  const state = usePublishedTranscript(download?.episode ?? null, load);
+  const published = state.status === 'ready' ? state : undefined;
+  const canAnalyze = load && (state.status === 'ready' || state.status === 'none');
+  const analysis = useTranscriptAnalysis(canAnalyze ? download : undefined, published);
+  return { transcript: analysis.generatedTranscript ?? state, analysis };
 }

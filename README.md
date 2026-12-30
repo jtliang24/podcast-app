@@ -162,11 +162,18 @@ If the Access session expires while the app is open, the relays return a
 sign-in redirect. The app treats that as a failed source and tries the next
 one; reopen the app and sign in to restore the relay.
 
-## Transcript alignment
+## Transcript generation and alignment
 
-Align transcript downloads the 32.2 MB multilingual Whisper Tiny Q5_1 model
-on request. A Web Worker or the Android app checks its SHA-256 before loading
-it and processes the downloaded audio locally. See the [license notices](public/licenses/NOTICE.txt).
+For an episode without a readable transcript in its feed, open **Transcript** in
+episode details or Now Playing. Download the episode, then select **Generate
+transcript**. You can search the result and tap a paragraph in Now Playing to
+seek to it. The transcript stays on this device until the download is removed
+or replaced. Keep the transcript open during generation.
+
+Generate transcript and Align transcript share the 32.2 MB multilingual Whisper
+Tiny Q5_1 model, downloaded on first use. A Web Worker or the Android app checks
+its SHA-256 before loading it and processes the downloaded audio locally.
+See the [license notices](public/licenses/NOTICE.txt).
 
 The web bundle includes a single-threaded WebAssembly build in `public/speech/`.
 To rebuild it after editing the shared C++ code, activate Emscripten 4.0.23 and

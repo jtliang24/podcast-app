@@ -1,4 +1,5 @@
 import type { TranscriptRef } from '../types.ts';
+import type { SpeechResult } from './speech';
 
 /** Transcript formats the player can show, by preference (lower is better). SRT has two common types. */
 const FORMAT_RANK = new Map([
@@ -98,6 +99,20 @@ function parseDatetime(value: string): number | undefined {
 }
 
 const byStart = (segments: Segment[]) => segments.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+
+/** Whisper windows can overlap. Keep the decoded times and order the cues for playback and seeking. */
+export function speechSegments({ phrases, duration }: SpeechResult): Segment[] {
+  if (!Number.isFinite(duration) || duration <= 0) return [];
+  const segments: Segment[] = [];
+  for (const phrase of phrases) {
+    const text = collapse(phrase.text);
+    const start = phrase.start;
+    const end = Math.min(phrase.end, duration);
+    if (!text || !Number.isFinite(start) || !Number.isFinite(phrase.end) || start < 0 || end <= start) continue;
+    segments.push({ text, start, end });
+  }
+  return byStart(segments);
+}
 
 /** Cue lines longer than this are cut off: no real caption line is, and it bounds the work per line. */
 export const MAX_CUE_LINE_LENGTH = 10_000;

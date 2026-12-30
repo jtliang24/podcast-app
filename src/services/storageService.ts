@@ -1,4 +1,4 @@
-import type { TimingCorrection } from './transcripts';
+import type { Segment, TimingCorrection } from './transcripts';
 import type { Episode } from '../types';
 import { AndroidDownloads, isAndroid } from './android';
 
@@ -21,6 +21,16 @@ export interface Alignment {
   duration: number;
   corrections: TimingCorrection[];
 }
+
+export interface GeneratedTranscript {
+  id: string;
+  revision: string;
+  duration: number;
+  segments: Segment[];
+}
+
+// The existing store holds one analysis per download, including alignments saved by earlier versions.
+type Analysis = Alignment | GeneratedTranscript;
 
 function initDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -116,7 +126,7 @@ export async function getDownloadRevision(id: string): Promise<string | null> {
 export async function deleteDownload(episodeId: string): Promise<void> {
   if (isAndroid) {
     await AndroidDownloads.remove({ id: episodeId });
-    await clearAlignment(episodeId).catch(console.error);
+    await clearAnalysis(episodeId).catch(console.error);
     return;
   }
   const db = await initDB();
@@ -129,25 +139,18 @@ export async function deleteDownload(episodeId: string): Promise<void> {
   });
 }
 
-export async function readAlignment(id: string, revision: string, digest: string): Promise<Alignment | undefined> {
+export async function readAnalysis(id: string, revision: string): Promise<Analysis | undefined> {
   const db = await initDB();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(ALIGNMENTS, 'readwrite');
+    const transaction = db.transaction(ALIGNMENTS, 'readonly');
     const store = transaction.objectStore(ALIGNMENTS);
     const request = store.get(id);
-    let saved: Alignment | undefined;
-    request.onsuccess = () => {
-      const record: Alignment | undefined = request.result;
-      if (!record) return;
-      if (record.revision === revision && record.digest === digest) saved = record;
-      else store.delete(id);
-    };
-    transaction.oncomplete = () => resolve(saved);
+    transaction.oncomplete = () => resolve(request.result?.revision === revision ? request.result : undefined);
     transaction.onabort = () => reject(transaction.error);
   });
 }
 
-export async function saveAlignment(record: Alignment, signal: AbortSignal): Promise<void> {
+export async function saveAnalysis(record: Analysis, signal: AbortSignal): Promise<void> {
   const db = await initDB();
   if (isAndroid && await getDownloadRevision(record.id) !== record.revision) {
     throw new Error('The download changed. Try again.');
@@ -181,7 +184,7 @@ export async function saveAlignment(record: Alignment, signal: AbortSignal): Pro
   });
 }
 
-export async function clearAlignment(id: string) {
+export async function clearAnalysis(id: string) {
   const db = await initDB();
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(ALIGNMENTS, 'readwrite');

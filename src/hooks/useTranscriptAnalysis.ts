@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Episode } from '../types';
 import { readCachedExtra } from '../services/extrasCache';
-import { clearAlignment, getDownloadRevision, readAlignment, saveAlignment } from '../services/storageService';
-import type { Alignment } from '../services/storageService';
+import { clearAnalysis, getDownloadRevision, readAnalysis, saveAnalysis } from '../services/storageService';
+import type { Alignment, GeneratedTranscript } from '../services/storageService';
 import { matchTranscript } from '../services/transcriptMatching';
-import { applyTimingCorrections } from '../services/transcripts';
-import type { TranscriptState } from './useTranscript';
+import { applyTimingCorrections, groupSegments, speechSegments } from '../services/transcripts';
+import type { PublishedTranscript } from './useTranscript';
 
 export interface TranscriptDownload {
   episode: Episode;
@@ -23,10 +23,11 @@ async function transcriptDigest(text: string) {
 
 interface Copy {
   downloaded: Episode;
-  text: string;
+  text?: string;
   revision: string;
-  digest: string;
+  digest?: string;
   saved?: Alignment;
+  generated?: GeneratedTranscript;
 }
 
 // One analysis per app, including when switching between the player and episode details.
@@ -36,33 +37,48 @@ export function cancelEpisodeAnalysis(id: string) {
   if (active?.id === id) active.controller.abort();
 }
 
-export function useTranscriptAlignment(
-  transcript: Extract<TranscriptState, { status: 'ready' }>, download: TranscriptDownload,
+export function useTranscriptAnalysis(
+  download: TranscriptDownload | undefined, published: PublishedTranscript | undefined,
 ) {
-  const { episode, downloaded, sourceRevision } = download;
-  const { text, timed, segments, group, url } = transcript;
+  const { downloaded, sourceRevision } = download ?? {};
+  const { text, timed, url } = published ?? {};
   const [copy, setCopy] = useState<Copy>();
   const [progress, setProgress] = useState<number>();
   const [message, setMessage] = useState('');
   const job = useRef<AbortController | undefined>(undefined);
-  const current = copy?.downloaded === downloaded && copy?.text === text ? copy : undefined;
+  const current = copy && copy.downloaded === downloaded && copy.text === text ? copy : undefined;
   const otherSource = !!current && sourceRevision !== undefined && sourceRevision !== current.revision;
   const saved = otherSource ? undefined : current?.saved;
+  const generated = current?.generated;
+  const generatedTranscript = useMemo(() => {
+    if (!generated) return;
+    const { segments } = generated;
+    return {
+      status: 'ready' as const, timed: true, group: true, segments,
+      text: segments.map(segment => segment.text).join(' '),
+      paragraphs: groupSegments(segments),
+    };
+  }, [generated]);
 
   useLayoutEffect(() => {
     setMessage('');
     setProgress(undefined);
     setCopy(undefined);
-    if (!timed || !downloaded) return;
+    if (!downloaded || timed === false) return;
     let disposed = false;
     void (async () => {
-      const [revision, digest] = await Promise.all([getDownloadRevision(downloaded.id), transcriptDigest(text)]);
+      const [revision, digest] = await Promise.all([
+        getDownloadRevision(downloaded.id), text === undefined ? undefined : transcriptDigest(text),
+      ]);
       if (disposed) return;
       if (!revision) throw new Error('Download unavailable.');
-      const saved = await readAlignment(downloaded.id, revision, digest);
-      if (!disposed) setCopy({ downloaded, text, revision, digest, saved });
+      const record = await readAnalysis(downloaded.id, revision);
+      if (disposed) return;
+      const saved = record && 'digest' in record && record.digest === digest ? record : undefined;
+      const generated = text === undefined && record && 'segments' in record ? record : undefined;
+      setCopy({ downloaded, text, revision, digest, saved, generated });
     })().catch(() => {
-      if (!disposed) setMessage('Couldn’t access the downloaded copy. Use manual sync.');
+      if (!disposed) setMessage('Couldn’t access the downloaded copy.');
     });
     return () => {
       disposed = true;
@@ -71,11 +87,17 @@ export function useTranscriptAlignment(
   }, [downloaded, text, timed, sourceRevision, url]);
 
   const start = async () => {
+    if (!download) return;
+    const { episode } = download;
     if (!downloaded) {
       download.onDownload(episode);
       return;
     }
-    if (!current || active) return;
+    if (!current) return;
+    if (active) {
+      setMessage('Another episode is being analyzed. Try again when it finishes.');
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     active = { id: episode.id, controller };
@@ -93,10 +115,21 @@ export function useTranscriptAlignment(
     signal.addEventListener('abort', finish, { once: true });
     try {
       const { recognizeSpeech } = await import('../services/speech');
-      const { phrases, duration } = await recognizeSpeech(episode.id, revision, signal, percent => {
+      const result = await recognizeSpeech(episode.id, revision, signal, percent => {
         if (!signal.aborted) setProgress(percent);
       });
       signal.throwIfAborted();
+      const { duration, phrases } = result;
+      if (!published) {
+        const segments = speechSegments(result);
+        if (!segments.length) throw new Error('Couldn’t find speech in this episode.');
+        const generated = { id: episode.id, revision, duration, segments };
+        await saveAnalysis(generated, signal);
+        if (!signal.aborted) setCopy({ ...current, generated });
+        return;
+      }
+      const { segments, group, url } = published;
+      if (!digest) throw new Error('The transcript changed. Reopen it to try again.');
       const corrections = matchTranscript(segments, phrases);
       if (!Number.isFinite(duration) || duration <= 0 || !applyTimingCorrections(segments, corrections, duration, group)) {
         throw new Error('The timing is uncertain. Use manual sync.');
@@ -107,12 +140,13 @@ export function useTranscriptAlignment(
         throw new Error('The transcript changed. Reopen it to try again.');
       }
       const alignment = { id: episode.id, revision, digest, duration, corrections };
-      await saveAlignment(alignment, signal);
+      await saveAnalysis(alignment, signal);
       if (signal.aborted) return;
       setCopy({ ...current, saved: alignment });
       setMessage(corrections.length ? 'Transcript aligned.' : 'Speech matches the published timing.');
     } catch (error) {
-      if (!signal.aborted) setMessage(error instanceof Error ? error.message : 'Couldn’t align the transcript. Use manual sync.');
+      if (signal.aborted) return;
+      setMessage(error instanceof Error ? error.message : 'Speech analysis failed.');
     } finally {
       signal.removeEventListener('abort', finish);
       finish();
@@ -122,14 +156,14 @@ export function useTranscriptAlignment(
   const reset = () => {
     job.current?.abort();
     setMessage('');
-    if (!saved || !current) return;
-    void clearAlignment(episode.id).then(() => {
+    if (!saved || !current || !download) return;
+    void clearAnalysis(download.episode.id).then(() => {
       setCopy(old => old === current ? { ...current, saved: undefined } : old);
     }).catch(() => setMessage('Couldn’t reset the saved timing.'));
   };
   return {
-    saved, otherSource, progress, message, start, reset,
+    saved, generatedTranscript, otherSource, progress, message, start, reset,
     cancel: () => job.current?.abort(),
-    disabled: download.downloading || (!!downloaded && !current),
+    disabled: download?.downloading || (!!downloaded && !current),
   };
 }

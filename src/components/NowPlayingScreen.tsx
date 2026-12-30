@@ -1,4 +1,4 @@
-import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
+import type { TranscriptDownload } from '../hooks/useTranscriptAnalysis';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, Ref } from 'react';
 import { ChevronDown, Pause, Play, Podcast as PodcastIcon, RotateCcw, RotateCw, SkipBack, SkipForward } from 'lucide-react';
@@ -172,7 +172,7 @@ export default function NowPlayingScreen({
   // The transcript file is only loaded while it is visible: the side panel, or its tab when selected. The tab is
   // selected when chosen, or when it is the only one (no chapters, once they are loaded); see `NowPlayingTabs`.
   const transcriptVisible = wide || selectedTab === 'transcript' || (chapters.length === 0 && !chaptersPending);
-  const transcript = useTranscript(shown, transcriptVisible);
+  const { transcript, analysis } = useTranscript(shown ? transcriptDownload : undefined, transcriptVisible);
   // The dialog and its tabs can unmount independently of the audio. Keep corrections with this playback session.
   const source = JSON.stringify([episode?.podcastId, episode?.id, episode?.audioUrl, playbackSource]);
   const text = transcript.status === 'ready' ? transcript.text : undefined;
@@ -185,10 +185,11 @@ export default function NowPlayingScreen({
   const onManualChange = useCallback((next: TimingCorrection[]) => {
     setManual(text !== undefined && next.length ? { source, text, corrections: next } : undefined);
   }, [source, text]);
-  const transcriptPanel = (className: string) => transcriptDownload && transcript.status !== 'none' && (
+  const transcriptPanel = (className: string) => transcriptDownload && (
     <TranscriptPanel
       key={source}
       transcript={transcript}
+      analysis={analysis}
       download={transcriptDownload}
       currentTime={timeline.currentTime}
       duration={timeline.duration}

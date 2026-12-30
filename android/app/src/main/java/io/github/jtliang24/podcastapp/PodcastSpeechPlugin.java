@@ -119,7 +119,7 @@ public class PodcastSpeechPlugin extends Plugin {
                 check();
                 call.resolve(new JSObject().put("phrases", phrases).put("duration", duration));
             } catch (Exception | LinkageError ignored) {
-                call.reject(cancelled ? "Speech analysis cancelled." : "Could not analyze this audio. Use manual sync.");
+                call.reject(cancelled ? "Speech analysis cancelled." : "Could not analyze this audio.");
             } finally {
                 extractor.release();
                 synchronized (this) {

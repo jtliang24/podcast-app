@@ -3,10 +3,34 @@ import test from 'node:test';
 import { matchTranscript } from '../src/services/transcriptMatching.ts';
 import {
   activeParagraph, applyTimingCorrections, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
-  parseTranscript, pickTranscript, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
+  parseTranscript, pickTranscript, speechSegments, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
 } from '../src/services/transcripts.ts';
 
 const ref = (type, language) => ({ url: `https://t.example/${type.replace(/\W/g, '')}-${language ?? 'none'}`, type, ...(language ? { language } : {}) });
+
+test('generated cues use audio times, skip empty or invalid phrases and support search and playback', () => {
+  const segments = speechSegments({
+    duration: 60,
+    phrases: [
+      { start: 29, end: 61, text: '  Next   topic ' },
+      { start: 0, end: 2, text: 'Hello' },
+      { start: 2, end: 4, text: ' world' },
+      { start: 4, end: 5, text: ' ' },
+      { start: -1, end: 2, text: 'Before audio' },
+      { start: 7, end: NaN, text: 'Invalid time' },
+      { start: 60, end: 62, text: 'After audio' },
+    ],
+  });
+  const paragraphs = groupSegments(segments);
+  assert.deepEqual(paragraphs, [
+    { start: 0, end: 4, text: 'Hello world' },
+    { start: 29, end: 60, text: 'Next topic' },
+  ]);
+  assert.equal(activeParagraph(paragraphs, 28), 0);
+  assert.equal(activeParagraph(paragraphs, 29), 1);
+  assert.equal(findMatches(paragraphs, 'topic')[0].paragraph, 1);
+  assert.deepEqual(speechSegments({ duration: 0, phrases: segments }), []);
+});
 
 test('pickTranscript prefers formats in order and ignores unknown ones', () => {
   const order = ['text/plain', 'text/html', 'application/json', 'application/srt', 'application/x-subrip', 'text/vtt'].map(type => ref(type));

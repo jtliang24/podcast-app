@@ -1,4 +1,4 @@
-import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
+import type { TranscriptDownload } from '../hooks/useTranscriptAnalysis';
 import React, { useRef, useState } from 'react';
 import { 
   RotateCcw, RotateCw, Pause, Play, List, Maximize2, Moon, Podcast as PodcastIcon

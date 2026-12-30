@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { clearAlignment, deleteDownload, downloadEpisode, getAllDownloadedEpisodes } from '../services/storageService';
+import { clearAnalysis, deleteDownload, downloadEpisode, getAllDownloadedEpisodes } from '../services/storageService';
 import { isAndroid } from '../services/android';
-import { cancelEpisodeAnalysis } from './useTranscriptAlignment';
+import { cancelEpisodeAnalysis } from './useTranscriptAnalysis';
 import { pinExtras, unpinExtras, unpinExtrasExcept } from '../services/extrasCache';
 import {
   automaticDownloadCandidates, downloadPreferencesKey, initializeDownloadPreferences, readDownloadPreferences, saveDownloadPreferences,
@@ -109,7 +109,7 @@ export function useDownloadStorage() {
     if (attempt) attempt.discard = true;
     if (isAndroid) {
       void unpinExtras(id);
-      void clearAlignment(id).catch(console.error);
+      void clearAnalysis(id).catch(console.error);
       return; // The playback service owns native cleanup.
     }
     if (!attempt) void removeFinished(id);

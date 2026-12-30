@@ -1,11 +1,10 @@
-import { useTranscriptAlignment } from '../hooks/useTranscriptAlignment';
-import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
+import type { TranscriptDownload } from '../hooks/useTranscriptAnalysis';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Loader2, LocateFixed, MoreHorizontal } from 'lucide-react';
 import { activeParagraph, applyTimingCorrections, findMatches, mergeTimingCorrections } from '../services/transcripts';
 import type { Segment, TimingCorrection, TranscriptMatch } from '../services/transcripts';
-import type { TranscriptState } from '../hooks/useTranscript';
+import type { useTranscript } from '../hooks/useTranscript';
 
 /**
  * How long after the reader scrolls the transcript stops following playback. Going to a search match stops it
@@ -15,9 +14,7 @@ const FOLLOW_PAUSE_MS = 5000;
 /** Keys that scroll the transcript when it (or a row in it) has focus. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
-interface TranscriptPanelProps {
-  /** `available` (not loaded yet) shows as loading. */
-  transcript: Exclude<TranscriptState, { status: 'none' }>;
+type TranscriptPanelProps = ReturnType<typeof useTranscript> & {
   /** With `seek`, a timed transcript follows playback and tapping a paragraph seeks to it. */
   currentTime?: number;
   duration: number;
@@ -31,7 +28,7 @@ interface TranscriptPanelProps {
   formatTime: (time: number) => string;
   /** Sizes the panel; the paragraphs scroll inside it. */
   className?: string;
-}
+};
 
 interface RowProps {
   index: number;
@@ -204,13 +201,12 @@ function scrollWithin(container: HTMLElement, find: () => HTMLElement | null, sm
 }
 
 function TranscriptView({
-  transcript, download, currentTime, seek, formatTime, duration: playerDuration, manualSync,
-}: TranscriptPanelProps & { transcript: Extract<TranscriptState, { status: 'ready' }> }) {
+  transcript, analysis, download, currentTime, seek, formatTime, duration: playerDuration, manualSync,
+}: TranscriptPanelProps & { transcript: Extract<TranscriptPanelProps['transcript'], { status: 'ready' }> }) {
   const { timed, segments, group } = transcript;
-  const alignment = useTranscriptAlignment(transcript, download);
-  const automaticCorrections = alignment.saved?.corrections;
-  const duration = seek ? playerDuration : alignment.saved?.duration ?? playerDuration;
-  const busy = alignment.progress !== undefined;
+  const automaticCorrections = analysis.saved?.corrections;
+  const duration = seek ? playerDuration : analysis.saved?.duration ?? playerDuration;
+  const busy = analysis.progress !== undefined;
   const manual = manualSync?.corrections;
   const [invalidSync, setInvalidSync] = useState(false);
   const paragraphs = useMemo(() => {
@@ -360,12 +356,12 @@ function TranscriptView({
         <button type="button" aria-label="Next match" disabled={matches.length === 0} onClick={() => step(1)} className="grid h-10 w-10 place-items-center rounded-full text-slate-300 enabled:hover:bg-slate-800 enabled:hover:text-white disabled:opacity-30">
           <ChevronDown size={20} aria-hidden="true" />
         </button>
-        {timed && (
+        {timed && !analysis.generatedTranscript && (
           <button
             type="button"
             className="min-h-10 rounded-lg bg-slate-800 px-3 text-sm font-semibold text-blue-200 hover:bg-slate-700 disabled:opacity-50"
-            disabled={!busy && alignment.disabled}
-            onClick={busy ? alignment.cancel : alignment.start}
+            disabled={!busy && analysis.disabled}
+            onClick={busy ? analysis.cancel : analysis.start}
           >
             {busy ? 'Cancel' : 'Align transcript'}
           </button>
@@ -373,16 +369,17 @@ function TranscriptView({
       </div>
       {timed && (
         <div role="status" className="mb-2 text-xs text-slate-400">
-          {busy ? `Aligning transcript… ${alignment.progress}%`
+          {analysis.generatedTranscript ? 'Generated on this device with Whisper.'
+            : busy ? `Aligning transcript… ${analysis.progress}%`
             : download.downloading ? 'Downloading audio…'
             : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
-            : alignment.message || 'Uses a 32.2 MB speech model downloaded on first use.'}
-          {alignment.otherSource && (
-            <span className="block">Alignment applies to the downloaded copy. Pause and sync a paragraph to adjust {download.sourceRevision === null ? 'this stream' : 'this playback'}.</span>
+            : analysis.message || 'Uses a 32.2 MB speech model downloaded on first use.'}
+          {analysis.otherSource && (
+            <span className="block">These timings apply to the downloaded copy. Pause and sync a paragraph to adjust {download.sourceRevision === null ? 'this stream' : 'this playback'}.</span>
           )}
         </div>
       )}
-      {timed && (Boolean(manual?.length || alignment.saved) || invalidSync) && (
+      {timed && (Boolean(manual?.length || analysis.saved) || invalidSync) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           {invalidSync && <span role="alert" className="text-amber-300">This time would put the transcript out of order or outside the episode.</span>}
           <button
@@ -391,7 +388,7 @@ function TranscriptView({
             onClick={() => {
               setInvalidSync(false);
               changeManual?.([]);
-              alignment.reset();
+              analysis.reset();
               resumeFollowing();
             }}
           >
@@ -447,6 +444,29 @@ function TranscriptView({
  * given `currentTime` and `seek` highlights and follows the paragraph playing now; untimed ones are plain text.
  */
 export default function TranscriptPanel({ transcript, className = '', ...props }: TranscriptPanelProps) {
+  if (transcript.status === 'none') {
+    const { analysis, download } = props;
+    const busy = analysis.progress !== undefined;
+    return (
+      <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+        <button
+          type="button"
+          className="min-h-10 rounded-lg bg-slate-800 px-4 text-sm font-semibold text-blue-200 hover:bg-slate-700 disabled:opacity-50"
+          disabled={!busy && analysis.disabled}
+          onClick={busy ? analysis.cancel : analysis.start}
+        >
+          {busy ? 'Cancel' : download.downloaded ? 'Generate transcript' : 'Download episode'}
+        </button>
+        <p role="status" className="text-sm text-slate-400">
+          {busy ? `Generating transcript… ${analysis.progress}%`
+            : download.downloading ? 'Downloading audio…'
+            : analysis.message || (download.downloaded
+              ? 'Whisper transcribes the audio on this device. The 32.2 MB model downloads on first use.'
+              : 'Download the episode to generate a transcript on this device.')}
+        </p>
+      </div>
+    );
+  }
   if (transcript.status === 'loading' || transcript.status === 'available') {
     return (
       <p role="status" className="flex items-center justify-center gap-2 py-8 text-sm text-slate-400">

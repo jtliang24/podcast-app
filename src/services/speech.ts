@@ -62,7 +62,7 @@ export async function recognizeSpeech(
       else if ('error' in data) reject(new Error(data.error));
       else resolve(data);
     };
-    worker.onerror = () => reject(new Error('Speech analysis failed. Use manual sync.'));
+    worker.onerror = () => reject(new Error('Speech analysis failed.'));
     worker.postMessage(download.audioBlob);
   }).finally(() => {
     worker.terminate();

@@ -36,20 +36,20 @@ async function loadModel() {
     await cache.delete(modelUrl);
   }
   const response = await fetch(modelUrl, { credentials: 'omit', referrerPolicy: 'no-referrer' });
-  if (response.status !== 200 || !response.body) throw new Error('Model unavailable. Use manual sync.');
+  if (response.status !== 200 || !response.body) throw new Error('Model unavailable.');
   const reader = response.body.getReader();
   const bytes = new Uint8Array(modelSize);
   let position = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (position + value.length > modelSize) throw new Error('Model verification failed. Use manual sync.');
+    if (position + value.length > modelSize) throw new Error('Model verification failed.');
     bytes.set(value, position);
     position += value.length;
     send({ progress: Math.floor(position / modelSize * 20) });
   }
   if (position !== modelSize || !await verified(bytes.buffer)) {
-    throw new Error('Model verification failed. Use manual sync.');
+    throw new Error('Model verification failed.');
   }
   await cache.put(modelUrl, new Response(bytes));
   return bytes.buffer;
@@ -64,7 +64,7 @@ async function init() {
   runtime.HEAPU8.set(new Uint8Array(model), pointer);
   const context = runtime._speech_load(pointer, model.byteLength);
   runtime._free(pointer);
-  if (!context) throw new Error('Could not load speech model. Use manual sync.');
+  if (!context) throw new Error('Could not load speech model.');
   return { runtime, context };
 }
 
@@ -72,7 +72,7 @@ async function analyze(blob: Blob) {
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryAudioTrack();
-    if (!track || !await track.canDecode()) throw new Error('Unsupported audio format. Use manual sync.');
+    if (!track || !await track.canDecode()) throw new Error('Unsupported audio format.');
     const duration = await input.getDurationFromMetadata([track]) ?? await input.computeDuration([track]);
     const samples = new AudioSampleSink(track);
     const { runtime, context } = await init();
@@ -98,7 +98,7 @@ async function analyze(blob: Blob) {
         const ok = runtime._speech_feed(context, pointer, sample.numberOfFrames,
           sample.numberOfChannels, sample.sampleRate, sample.timestamp);
         runtime._free(pointer);
-        if (!ok) throw new Error('Speech analysis failed. Use manual sync.');
+        if (!ok) throw new Error('Speech analysis failed.');
         readResults();
         const percent = Math.min(99, 20 + Math.floor(80 * sample.timestamp / duration));
         if (percent > progress) {
@@ -109,7 +109,7 @@ async function analyze(blob: Blob) {
         sample.close();
       }
     }
-    if (!runtime._speech_feed(context, 0, 0, 0, 0, 0)) throw new Error('Speech analysis failed. Use manual sync.');
+    if (!runtime._speech_feed(context, 0, 0, 0, 0, 0)) throw new Error('Speech analysis failed.');
     readResults();
     send({ phrases, duration });
   } finally {

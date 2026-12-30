@@ -1,4 +1,4 @@
-import type { TranscriptDownload } from '../hooks/useTranscriptAlignment';
+import type { TranscriptDownload } from '../hooks/useTranscriptAnalysis';
 import React, { useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { 
@@ -28,9 +28,8 @@ interface EpisodeDescriptionViewProps {
 /** The episode transcript for reading, with timings for the download. Now Playing follows the selected audio. */
 function EpisodeTranscript({ download }: { download: TranscriptDownload }) {
   const { episode } = download;
-  const transcript = useTranscript(episode);
-  if (transcript.status === 'none') return <p className="text-sm text-slate-400">No transcript is available.</p>;
-  return <TranscriptPanel transcript={transcript} download={download} duration={episode.duration} formatTime={formatTime} className="h-[70dvh]" />;
+  const transcript = useTranscript(download);
+  return <TranscriptPanel {...transcript} download={download} duration={episode.duration} formatTime={formatTime} className="h-[70dvh]" />;
 }
 
 const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
@@ -55,7 +54,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   // Which episode's transcript is open, so it closes when another episode is shown.
   const [transcriptFor, setTranscriptFor] = useState<string | null>(null);
   const hasTranscript = !!pickTranscript(episode.transcripts, navigator.language);
-  const showTranscript = hasTranscript && transcriptFor === episode.id;
+  const showTranscript = transcriptFor === episode.id;
   const dateStr = new Date(episode.pubDate).toLocaleDateString(undefined, {
     weekday: 'long',
     year: 'numeric',
@@ -163,18 +162,16 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
           </button>
         )}
 
-        {hasTranscript && (
-          <button
-            type="button"
-            aria-expanded={showTranscript}
-            aria-controls="episode-transcript"
-            onClick={() => setTranscriptFor(showTranscript ? null : episode.id)}
-            className="bg-slate-800 hover:bg-slate-700 text-white px-6 py-4 rounded-2xl font-bold flex items-center transition-all"
-          >
-            <FileText size={20} className="mr-2" aria-hidden="true" />
-            {showTranscript ? 'Hide transcript' : 'Read transcript'}
-          </button>
-        )}
+        <button
+          type="button"
+          aria-expanded={showTranscript}
+          aria-controls="episode-transcript"
+          onClick={() => setTranscriptFor(showTranscript ? null : episode.id)}
+          className="bg-slate-800 hover:bg-slate-700 text-white px-6 py-4 rounded-2xl font-bold flex items-center transition-all"
+        >
+          <FileText size={20} className="mr-2" aria-hidden="true" />
+          {showTranscript ? 'Hide transcript' : hasTranscript ? 'Read transcript' : 'Transcript'}
+        </button>
       </div>
 
       {showTranscript && (
