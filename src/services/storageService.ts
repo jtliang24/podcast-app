@@ -1,4 +1,5 @@
-import type { Segment, TimingCorrection } from './transcripts';
+import type { TimingCorrection } from './transcripts';
+import type { SpokenPhrase } from './speechChunks';
 import type { Episode } from '../types';
 import { AndroidDownloads, isAndroid } from './android';
 
@@ -20,17 +21,20 @@ export interface Alignment {
   digest: string;
   duration: number;
   corrections: TimingCorrection[];
+  /** Speech through `duration` for continuing a partial alignment. */
+  checkpoint?: SpokenPhrase[];
 }
 
 export interface GeneratedTranscript {
   id: string;
   revision: string;
   duration: number;
-  segments: Segment[];
+  segments: SpokenPhrase[];
+  partial?: boolean;
 }
 
 // The existing store holds one analysis per download, including alignments saved by earlier versions.
-type Analysis = Alignment | GeneratedTranscript;
+type Analysis = (Alignment | GeneratedTranscript) & { version?: string };
 
 function initDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -150,12 +154,13 @@ export async function readAnalysis(id: string, revision: string): Promise<Analys
   });
 }
 
-export async function saveAnalysis(record: Analysis, signal: AbortSignal): Promise<void> {
+export async function saveAnalysis(record: Analysis, signal: AbortSignal, expectedVersion?: string): Promise<string> {
   const db = await initDB();
   if (isAndroid && await getDownloadRevision(record.id) !== record.revision) {
     throw new Error('The download changed. Try again.');
   }
   signal.throwIfAborted();
+  const version = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction([STORE_NAME, ALIGNMENTS], 'readwrite');
     const cancel = () => {
@@ -165,19 +170,32 @@ export async function saveAnalysis(record: Analysis, signal: AbortSignal): Promi
     signal.addEventListener('abort', cancel, { once: true });
     transaction.oncomplete = () => {
       signal.removeEventListener('abort', cancel);
-      resolve();
+      resolve(version);
     };
     transaction.onabort = () => {
       signal.removeEventListener('abort', cancel);
       reject(transaction.error ?? new Error('The download changed. Try again.'));
     };
     const store = transaction.objectStore(ALIGNMENTS);
+    const write = () => {
+      const request = store.get(record.id);
+      request.onsuccess = () => {
+        const existing: Analysis | undefined = request.result;
+        // A second window can advance the same analysis while this one is still decoding.
+        const currentVersion = existing?.revision === record.revision ? existing.version : undefined;
+        if (currentVersion !== expectedVersion) {
+          transaction.abort();
+          return;
+        }
+        store.put({ ...record, version });
+      };
+    };
     if (isAndroid) {
-      store.put(record);
+      write();
     } else {
       const request = transaction.objectStore(STORE_NAME).get(record.id);
       request.onsuccess = () => {
-        if (request.result?.revision === record.revision) store.put(record);
+        if (request.result?.revision === record.revision) write();
         else transaction.abort();
       };
     }

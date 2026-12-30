@@ -205,7 +205,7 @@ function TranscriptView({
 }: TranscriptPanelProps & { transcript: Extract<TranscriptPanelProps['transcript'], { status: 'ready' }> }) {
   const { timed, segments, group } = transcript;
   const automaticCorrections = analysis.saved?.corrections;
-  const duration = seek ? playerDuration : analysis.saved?.duration ?? playerDuration;
+  const duration = seek || analysis.through !== undefined ? playerDuration : analysis.saved?.duration ?? playerDuration;
   const busy = analysis.progress !== undefined;
   const manual = manualSync?.corrections;
   const [invalidSync, setInvalidSync] = useState(false);
@@ -227,7 +227,9 @@ function TranscriptView({
   seekRef.current = seek;
 
   const synced = timed && currentTime !== undefined && seek !== undefined;
-  const active = synced ? activeParagraph(paragraphs, currentTime) : -1;
+  const beyondTranscript = analysis.generatedTranscript && analysis.through !== undefined && currentTime !== undefined
+    && currentTime >= analysis.through;
+  const active = synced && !beyondTranscript ? activeParagraph(paragraphs, currentTime) : -1;
   const following = synced && !paused && !searchHold;
   const followRef = useRef({ active, following });
   followRef.current = { active, following };
@@ -356,24 +358,28 @@ function TranscriptView({
         <button type="button" aria-label="Next match" disabled={matches.length === 0} onClick={() => step(1)} className="grid h-10 w-10 place-items-center rounded-full text-slate-300 enabled:hover:bg-slate-800 enabled:hover:text-white disabled:opacity-30">
           <ChevronDown size={20} aria-hidden="true" />
         </button>
-        {timed && !analysis.generatedTranscript && (
+        {timed && (!analysis.generatedTranscript || analysis.through !== undefined) && (
           <button
             type="button"
             className="min-h-10 rounded-lg bg-slate-800 px-3 text-sm font-semibold text-blue-200 hover:bg-slate-700 disabled:opacity-50"
             disabled={!busy && analysis.disabled}
             onClick={busy ? analysis.cancel : analysis.start}
           >
-            {busy ? 'Cancel' : 'Align transcript'}
+            {busy ? 'Cancel' : analysis.through !== undefined ? 'Resume' : 'Align transcript'}
           </button>
         )}
       </div>
       {timed && (
         <div role="status" className="mb-2 text-xs text-slate-400">
-          {analysis.generatedTranscript ? 'Generated on this device with Whisper.'
-            : busy ? `Aligning transcript… ${analysis.progress}%`
+          {busy ? `${analysis.generatedTranscript ? 'Generating' : 'Aligning'} transcript… ${analysis.progress}%`
+            : analysis.message || (analysis.through !== undefined ? 'Paused.'
+            : analysis.generatedTranscript ? 'Generated on this device with Whisper.'
             : download.downloading ? 'Downloading audio…'
             : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
-            : analysis.message || 'Uses a 32.2 MB speech model downloaded on first use.'}
+            : 'Uses a 32.2 MB speech model downloaded on first use.')}
+          {analysis.through !== undefined && (
+            <span> {analysis.generatedTranscript ? 'Transcribed' : 'Analyzed'} through {formatTime(analysis.through)}.</span>
+          )}
           {analysis.otherSource && (
             <span className="block">These timings apply to the downloaded copy. Pause and sync a paragraph to adjust {download.sourceRevision === null ? 'this stream' : 'this playback'}.</span>
           )}
@@ -455,14 +461,16 @@ export default function TranscriptPanel({ transcript, className = '', ...props }
           disabled={!busy && analysis.disabled}
           onClick={busy ? analysis.cancel : analysis.start}
         >
-          {busy ? 'Cancel' : download.downloaded ? 'Generate transcript' : 'Download episode'}
+          {busy ? 'Cancel' : analysis.through !== undefined ? 'Resume' : download.downloaded ? 'Generate transcript' : 'Download episode'}
         </button>
         <p role="status" className="text-sm text-slate-400">
           {busy ? `Generating transcript… ${analysis.progress}%`
             : download.downloading ? 'Downloading audio…'
-            : analysis.message || (download.downloaded
+            : analysis.message || (analysis.through !== undefined ? 'Paused.'
+              : download.downloaded
               ? 'Whisper transcribes the audio on this device. The 32.2 MB model downloads on first use.'
               : 'Download the episode to generate a transcript on this device.')}
+          {analysis.through !== undefined && <span> No speech found through {props.formatTime(analysis.through)}.</span>}
         </p>
       </div>
     );

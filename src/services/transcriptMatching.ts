@@ -1,4 +1,4 @@
-import type { SpokenPhrase } from './speech';
+import type { SpokenPhrase } from './speechChunks';
 import type { Segment, TimingCorrection } from './transcripts';
 
 // Keep individual CJK characters for languages with no spaces between words.
@@ -70,7 +70,9 @@ function precedingCue(
  * Use the first distinctive words of each cue, before paragraph grouping. Two neighboring matches
  * with a consistent offset establish a run. A single surprising timestamp cannot move the transcript.
  */
-export function matchTranscript(segments: readonly Segment[], phrases: readonly SpokenPhrase[]): TimingCorrection[] {
+export function matchTranscript(
+  segments: readonly Segment[], phrases: readonly SpokenPhrase[], partial = false,
+): TimingCorrection[] {
   const published = phraseIndex(segments);
   const heard = spokenIndex(phrases);
   const matches: Match[] = [];
@@ -103,6 +105,6 @@ export function matchTranscript(segments: readonly Segment[], phrases: readonly 
     const cueStart = precedingCue(segments, phrases, first, offset);
     corrections.push({ cueStart, mediaTime: cueStart + offset });
   }
-  if (!confirmed) throw new Error('Couldn’t find enough matching speech. Use manual sync.');
+  if (!confirmed && !partial) throw new Error('Couldn’t find enough matching speech. Use manual sync.');
   return corrections;
 }

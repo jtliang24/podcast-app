@@ -1,12 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchTranscript } from '../src/services/transcriptMatching.ts';
+import { stitchSpeech } from '../src/services/speechChunks.ts';
 import {
   activeParagraph, applyTimingCorrections, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
   parseTranscript, pickTranscript, speechSegments, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
 } from '../src/services/transcripts.ts';
 
 const ref = (type, language) => ({ url: `https://t.example/${type.replace(/\W/g, '')}-${language ?? 'none'}`, type, ...(language ? { language } : {}) });
+
+test('five-minute checkpoints preserve crossing phrases and discard repeated audio on resume', () => {
+  const crossing = { start: 298, end: 302, text: 'We reached the station.' };
+  const next = { start: 300, end: 304, text: 'The train was waiting.' };
+  const last = { start: 602, end: 605, text: 'We went home.' };
+  const stitch = stitchSpeech();
+  const first = stitch({ duration: 300, phrases: [next, crossing] }, false);
+  assert.deepEqual(first.phrases, [crossing]);
+  const second = stitch({ duration: 600, phrases: [last] }, false);
+  assert.deepEqual(second.phrases, [crossing, next]);
+  assert.deepEqual(first.phrases, [crossing]);
+  const complete = stitch({ duration: 607, phrases: [] }, true);
+  assert.deepEqual(complete.phrases, [crossing, next, last]);
+  const resume = stitchSpeech(first);
+  assert.deepEqual(resume({ duration: 607, phrases: [crossing, next, last] }, true), complete);
+});
+
+test('partial alignment can confirm a timing shift across the boundary after resuming', () => {
+  const cues = [
+    { start: 285, text: 'The first train arrived at the station.' },
+    { start: 295, text: 'A family waited on the platform.' },
+  ];
+  const speech = cues.map(cue => ({ ...cue, start: cue.start + 10, end: cue.start + 15 }));
+  const first = stitchSpeech()({ duration: 300, phrases: speech }, false);
+  assert.deepEqual(matchTranscript(cues, first.phrases, true), []);
+  const second = stitchSpeech(first)({ duration: 600, phrases: speech }, false);
+  assert.deepEqual(matchTranscript(cues, second.phrases, true), [{ cueStart: 285, mediaTime: 295 }]);
+  const complete = stitchSpeech(second)({ duration: 612, phrases: [] }, true);
+  assert.deepEqual(matchTranscript(cues, complete.phrases), [{ cueStart: 285, mediaTime: 295 }]);
+});
 
 test('generated cues use audio times, skip empty or invalid phrases and support search and playback', () => {
   const segments = speechSegments({
@@ -16,6 +47,7 @@ test('generated cues use audio times, skip empty or invalid phrases and support 
       { start: 0, end: 2, text: 'Hello' },
       { start: 2, end: 4, text: ' world' },
       { start: 4, end: 5, text: ' ' },
+      { start: 5, end: 6, text: ' [BLANK_AUDIO] ' },
       { start: -1, end: 2, text: 'Before audio' },
       { start: 7, end: NaN, text: 'Invalid time' },
       { start: 60, end: 62, text: 'After audio' },

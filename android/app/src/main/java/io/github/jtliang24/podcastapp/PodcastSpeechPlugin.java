@@ -65,7 +65,11 @@ public class PodcastSpeechPlugin extends Plugin {
     private final class Job implements Runnable {
         final PluginCall call;
         final String id;
-        final JSArray phrases = new JSArray();
+        private JSArray phrases = new JSArray();
+        private final int start;
+        private final int chunkSeconds;
+        private final int windowSeconds;
+        private int boundary;
         private volatile boolean cancelled;
         private volatile HttpURLConnection connection;
         private long context;
@@ -75,6 +79,10 @@ public class PodcastSpeechPlugin extends Plugin {
         Job(PluginCall call) {
             this.call = call;
             id = call.getString("job", "");
+            start = call.getInt("start", 0);
+            chunkSeconds = call.getInt("chunkSeconds", 300);
+            windowSeconds = call.getInt("windowSeconds", 30);
+            boundary = start + chunkSeconds;
         }
 
         synchronized void stop() {
@@ -181,11 +189,15 @@ public class PodcastSpeechPlugin extends Plugin {
         }
 
         private void analyze(MediaExtractor extractor) throws Exception {
+            if (start < 0 || chunkSeconds <= 0 || windowSeconds <= 0) throw new IOException("Invalid chunk range.");
             for (int track = 0; track < extractor.getTrackCount(); track++) {
                 MediaFormat format = extractor.getTrackFormat(track);
                 String mime = format.getString(MediaFormat.KEY_MIME);
                 if (mime == null || !mime.startsWith("audio/")) continue;
                 extractor.selectTrack(track);
+                if (start > 0) {
+                    extractor.seekTo(Math.max(0, start - windowSeconds) * 1_000_000L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                }
                 format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
                 String decoder = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format);
                 if (decoder == null) break;
@@ -246,6 +258,13 @@ public class PodcastSpeechPlugin extends Plugin {
                             throw new IOException("Speech analysis failed.");
                         }
                         duration = Math.max(duration, info.presentationTimeUs / 1e6 + (double) samples.length / channels / rate);
+                        // Give the last Whisper window time to return phrases that started before the boundary.
+                        while (duration >= boundary + windowSeconds) {
+                            JSObject chunk = new JSObject().put("phrases", phrases).put("duration", boundary);
+                            notifyListeners("chunk", new JSObject().put("job", id).put("chunk", chunk));
+                            phrases = new JSArray();
+                            boundary += chunkSeconds;
+                        }
                         if (durationUs > 0) update(Math.min(99, 20 + (int) (80 * info.presentationTimeUs / durationUs)));
                     }
                     eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;

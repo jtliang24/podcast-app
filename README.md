@@ -168,7 +168,12 @@ For an episode without a readable transcript in its feed, open **Transcript** in
 episode details or Now Playing. Download the episode, then select **Generate
 transcript**. You can search the result and tap a paragraph in Now Playing to
 seek to it. The transcript stays on this device until the download is removed
-or replaced. Keep the transcript open during generation.
+or replaced.
+
+Generation and alignment save progress in roughly five-minute chunks. The
+transcript grows as each chunk finishes, and alignment updates the timing as
+more matches become available. Cancel or close the transcript to stop. Reopen
+it and select **Resume** to continue from the last saved chunk.
 
 Generate transcript and Align transcript share the 32.2 MB multilingual Whisper
 Tiny Q5_1 model, downloaded on first use. A Web Worker or the Android app checks

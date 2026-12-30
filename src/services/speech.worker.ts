@@ -1,5 +1,7 @@
 import { ALL_FORMATS, AudioSampleSink, BlobSource, Input } from 'mediabunny';
-import type { SpeechMessage, SpokenPhrase } from './speech';
+import type { SpeechMessage, SpeechRequest } from './speech';
+import type { SpokenPhrase } from './speechChunks';
+import { CHUNK_SECONDS, WINDOW_SECONDS } from './speechChunks';
 
 const modelUrl = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-tiny-q5_1.bin';
 const checksum = '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7';
@@ -68,15 +70,17 @@ async function init() {
   return { runtime, context };
 }
 
-async function analyze(blob: Blob) {
+async function analyze({ blob, start }: SpeechRequest) {
   const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryAudioTrack();
     if (!track || !await track.canDecode()) throw new Error('Unsupported audio format.');
-    const duration = await input.getDurationFromMetadata([track]) ?? await input.computeDuration([track]);
+    const total = await input.getDurationFromMetadata([track]) ?? await input.computeDuration([track]);
     const samples = new AudioSampleSink(track);
     const { runtime, context } = await init();
-    const phrases: SpokenPhrase[] = [];
+    let phrases: SpokenPhrase[] = [];
+    let boundary = start + CHUNK_SECONDS;
+    let duration = 0;
     let progress = 20;
     send({ progress });
     const readResults = () => {
@@ -89,7 +93,8 @@ async function analyze(blob: Blob) {
         });
       }
     };
-    for await (const sample of samples.samples()) {
+    const seek = start > 0 ? start - WINDOW_SECONDS : undefined;
+    for await (const sample of samples.samples(seek)) {
       try {
         const size = sample.numberOfFrames * sample.numberOfChannels;
         const pointer = runtime._malloc(size * 4);
@@ -100,7 +105,13 @@ async function analyze(blob: Blob) {
         runtime._free(pointer);
         if (!ok) throw new Error('Speech analysis failed.');
         readResults();
-        const percent = Math.min(99, 20 + Math.floor(80 * sample.timestamp / duration));
+        duration = Math.max(duration, sample.timestamp + sample.duration);
+        while (duration >= boundary + WINDOW_SECONDS) {
+          send({ chunk: { phrases, duration: boundary } });
+          phrases = [];
+          boundary += CHUNK_SECONDS;
+        }
+        const percent = Math.min(99, 20 + Math.floor(80 * sample.timestamp / total));
         if (percent > progress) {
           progress = percent;
           send({ progress });
@@ -117,6 +128,6 @@ async function analyze(blob: Blob) {
   }
 }
 
-self.onmessage = ({ data }: MessageEvent<Blob>) => {
+self.onmessage = ({ data }: MessageEvent<SpeechRequest>) => {
   void analyze(data).catch(error => send({ error: error instanceof Error ? error.message : 'Speech analysis failed.' }));
 };
