@@ -174,7 +174,7 @@ export default function NowPlayingScreen({
   const transcriptVisible = wide || selectedTab === 'transcript' || (chapters.length === 0 && !chaptersPending);
   const { transcript, analysis } = useTranscript(shown ? transcriptDownload : undefined, transcriptVisible);
   // The dialog and its tabs can unmount independently of the audio. Keep corrections with this playback session.
-  const source = JSON.stringify([episode?.podcastId, episode?.id, episode?.audioUrl, playbackSource]);
+  const source = JSON.stringify([episode?.podcastId, episode?.id, episode?.audioUrl, playbackSource, transcriptDownload?.sourceRevision]);
   // A generated transcript grows as chunks arrive. Keep manual corrections tied to its audio revision.
   const text = transcript.status === 'ready' ? analysis.generatedRevision ?? transcript.text : undefined;
   const [manual, setManual] = useState<{ source: string; text: string; corrections: TimingCorrection[] }>();

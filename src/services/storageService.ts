@@ -22,7 +22,8 @@ export interface Alignment {
   digest: string;
   duration: number;
   corrections: TimingCorrection[];
-  search?: Omit<AlignmentSearch, 'duration' | 'corrections'>;
+  search?: Omit<AlignmentSearch, 'duration' | 'corrections' | 'speech' | 'failed' | 'estimates'>
+    & Partial<Pick<AlignmentSearch, 'speech' | 'failed' | 'estimates'>>;
   /** Legacy partial alignments restart with sampling on resume. */
   checkpoint?: SpokenPhrase[];
 }
@@ -33,7 +34,9 @@ export function alignmentForTranscript(record: Alignment | undefined, digest: st
   return {
     saved: record,
     paused: !!(record.checkpoint || search?.pending.length),
-    resume: search?.pending.length ? { ...search, duration, corrections } : undefined,
+    resume: search?.pending.length && search.speech && search.failed && search.estimates
+      ? { ...search, speech: search.speech, failed: search.failed, estimates: search.estimates, duration, corrections }
+      : undefined,
   };
 }
 

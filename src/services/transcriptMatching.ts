@@ -50,19 +50,20 @@ function spokenIndex(phrases: readonly SpokenPhrase[]) {
 
 // A recognizer may change one word in the first line after a break. Check this line only
 // against the time predicted by the next two exact matches, and require a unique phrase.
+function signature(text: string) {
+  const tokens = words(text);
+  if (tokens.length < 6) return;
+  // Allow inflection and recognition errors within the phrase, keeping both ends distinctive.
+  return [...tokens.slice(0, 2), tokens[2].slice(0, 5), ...tokens.slice(-2)].join(' ');
+}
+
 function precedingCue(
-  cues: readonly Segment[], phrases: readonly SpokenPhrase[], first: Match, offset: number,
+  cues: readonly Segment[], unique: ReadonlySet<string>, phrases: readonly SpokenPhrase[], first: Match, offset: number,
 ): number {
   const previous = cues[first.cueIndex - 1];
   if (previous?.start === undefined || first.cueStart - previous.start > 15) return first.cueStart;
-  const signature = (text: string) => {
-    const tokens = words(text);
-    if (tokens.length < 6) return;
-    // Allow inflection and recognition errors within the phrase, keeping both ends distinctive.
-    return [...tokens.slice(0, 2), tokens[2].slice(0, 5), ...tokens.slice(-2)].join(' ');
-  };
   const expected = signature(previous.text);
-  if (!expected || cues.filter(cue => signature(cue.text) === expected).length !== 1) return first.cueStart;
+  if (!expected || !unique.has(expected)) return first.cueStart;
   const spoken = phrases.filter(phrase => signature(phrase.text) === expected);
   if (spoken.length !== 1 || Math.abs(spoken[0].start - previous.start - offset) > 2) return first.cueStart;
   return previous.start;
@@ -96,16 +97,29 @@ export interface MatchRun {
 }
 
 export function createTranscriptMatcher(segments: readonly Segment[]) {
+  return createTranscriptIndex(segments).match;
+}
+
+export function createTranscriptIndex(segments: readonly Segment[]) {
   const { index, prefixes } = phraseIndex(segments);
-  return (phrases: readonly SpokenPhrase[]): MatchRun[] => {
+  const distinctive = segments.flatMap((cue, i) =>
+    cue.start !== undefined && index.get(prefixes[i]) === cue.start ? [i] : []);
+  const unique = new Set<string>();
+  const repeated = new Set<string>();
+  for (const cue of segments) {
+    const key = signature(cue.text);
+    if (!key || repeated.has(key)) continue;
+    if (unique.delete(key)) repeated.add(key);
+    else unique.add(key);
+  }
+  const match = (phrases: readonly SpokenPhrase[]): MatchRun[] => {
     const heard = spokenIndex(phrases);
     const matches: Match[] = [];
-    for (const [cueIndex, cue] of segments.entries()) {
-      if (cue.start === undefined) continue;
-      const phrase = prefixes[cueIndex];
-      const time = heard.get(phrase);
-      if (index.get(phrase) !== cue.start || time == null || !Number.isFinite(time)) continue;
-      matches.push({ cueIndex, cueStart: cue.start, offset: time - cue.start });
+    for (const cueIndex of distinctive) {
+      const cueStart = segments[cueIndex].start!;
+      const time = heard.get(prefixes[cueIndex]);
+      if (time == null || !Number.isFinite(time)) continue;
+      matches.push({ cueIndex, cueStart, offset: time - cueStart });
     }
     const runs: MatchRun[] = [];
     for (let i = 0; i + 1 < matches.length; i++) {
@@ -128,10 +142,11 @@ export function createTranscriptMatcher(segments: readonly Segment[]) {
       offsets.sort((a, b) => a - b);
       const offset = (offsets[Math.floor((offsets.length - 1) / 2)] + offsets[Math.floor(offsets.length / 2)]) / 2;
       const run: MatchRun = { first: first.cueIndex, last: last.cueIndex, offset };
-      if (precedingCue(segments, phrases, first, offset) !== first.cueStart) run.preceding = first.cueIndex - 1;
+      if (precedingCue(segments, unique, phrases, first, offset) !== first.cueStart) run.preceding = first.cueIndex - 1;
       runs.push(run);
       i += offsets.length - 1;
     }
     return runs;
   };
+  return { match, distinctive };
 }

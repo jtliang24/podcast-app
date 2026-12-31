@@ -2,7 +2,7 @@ import type { TranscriptDownload } from '../hooks/useTranscriptAnalysis';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Loader2, LocateFixed, MoreHorizontal } from 'lucide-react';
-import { activeParagraph, applyTimingCorrections, findMatches, mergeTimingCorrections } from '../services/transcripts';
+import { activeParagraph, applyTimingCorrections, displayTranscript, findMatches, mergeTimingCorrections } from '../services/transcripts';
 import type { Segment, TimingCorrection, TranscriptMatch } from '../services/transcripts';
 import type { useTranscript } from '../hooks/useTranscript';
 
@@ -72,12 +72,14 @@ function highlight(text: string, matches: TranscriptMatch[] | undefined, current
  * and `content-visibility: auto` lets the browser skip laying out rows that are off screen.
  */
 const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, showSpeaker, matches, currentMatch, formatTime, onSelect, onSync, showTimes, duration }: RowProps) {
-  const { start, speaker, text } = paragraph;
+  const { start, end, speaker, text, pause } = paragraph;
   const [actionsOpen, setActionsOpen] = useState(false);
   const seekable = onSelect !== undefined && start !== undefined && Number.isFinite(start)
     && start >= 0 && (duration <= 0 || start <= duration);
-  const canSync = onSync !== undefined && start !== undefined;
+  const canSync = !pause && onSync !== undefined && start !== undefined;
   const time = start !== undefined ? formatTime(start) : undefined;
+  const seconds = pause ? Math.round(end! - start!) : 0;
+  const label = pause ? `${time}–${formatTime(end!)} · Estimated pause (${Math.floor(seconds / 60)}m ${seconds % 60}s)` : time;
   return (
     <li
       data-paragraph={index}
@@ -94,16 +96,16 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
           {seekable ? (
             <button
               type="button"
-              aria-label={`Play from ${time}`}
+              aria-label={pause ? label : `Play from ${time}`}
               onClick={event => {
                 event.stopPropagation();
                 onSelect(start);
               }}
               className="rounded tabular-nums text-slate-400 hover:text-white hover:underline"
             >
-              {time}
+              {label}
             </button>
-          ) : showTimes && <span className="tabular-nums text-slate-400">{time}</span>}
+          ) : showTimes && <span className="tabular-nums text-slate-400">{label}</span>}
           {canSync && (
             <button
               type="button"
@@ -120,7 +122,7 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
           )}
         </div>
       )}
-      <p className="break-words leading-relaxed">{highlight(text, matches, currentMatch)}</p>
+      {!pause && <p className="break-words leading-relaxed">{highlight(text, matches, currentMatch)}</p>}
       {canSync && actionsOpen && (
         <button
           type="button"
@@ -211,9 +213,9 @@ function TranscriptView({
   const [invalidSync, setInvalidSync] = useState(false);
   const paragraphs = useMemo(() => {
     if (!timed || (!manual?.length && !automaticCorrections?.length)) return transcript.paragraphs;
-    const combined = mergeTimingCorrections(automaticCorrections ?? [], manual ?? []);
-    return applyTimingCorrections(segments, combined, duration, group) ?? transcript.paragraphs;
-  }, [timed, transcript.paragraphs, segments, group, duration, manual, automaticCorrections]);
+    return displayTranscript(segments, automaticCorrections ?? [], manual ?? [], analysis.estimates, duration, group)
+      ?? transcript.paragraphs;
+  }, [timed, transcript.paragraphs, segments, group, duration, manual, automaticCorrections, analysis.estimates]);
   const searchId = useId();
   const [query, setQuery] = useState('');
   const [matchIndex, setMatchIndex] = useState(0);
@@ -377,6 +379,8 @@ function TranscriptView({
             : download.downloading ? 'Downloading audio…'
             : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
             : analysis.search?.unresolved.length ? 'Alignment incomplete.'
+            : analysis.saved && !analysis.search?.estimates && (!analysis.estimates.length || analysis.estimates.length !== analysis.saved.corrections.length)
+              ? 'Saved timing available. Select Align transcript to check for pauses.'
             : analysis.saved ? analysis.saved.corrections.length ? 'Transcript aligned.' : 'Speech matches the published timing.'
             : 'Uses a 32.2 MB speech model downloaded on first use.')}
           {analysis.through !== undefined && (
@@ -389,8 +393,8 @@ function TranscriptView({
             <span> Checking {formatTime(analysis.probe.start)}–{formatTime(analysis.probe.end)}.</span>
           )}
           {analysis.search?.unresolved.map(({ start, end }) => (
-            <span key={start} className="block text-amber-300">
-              Use manual sync for {formatTime(start)}–{formatTime(end)}.
+            <span key={`${start}-${end}`} className="block text-amber-300">
+              Review {formatTime(start)}–{formatTime(end)}.
             </span>
           ))}
           {analysis.otherSource && (

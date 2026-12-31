@@ -4,7 +4,7 @@ import { readCachedExtra } from '../services/extrasCache';
 import { alignmentForTranscript, clearAnalysis, getDownloadRevision, readAnalysis, saveAnalysis } from '../services/storageService';
 import type { GeneratedTranscript } from '../services/storageService';
 import type { SpeechRange } from '../services/speech';
-import { alignTranscript } from '../services/transcriptAlignment';
+import { alignTranscript, confirmedEstimates } from '../services/transcriptAlignment';
 import { groupSegments } from '../services/transcripts';
 import type { PublishedTranscript } from './useTranscript';
 
@@ -55,8 +55,12 @@ export function useTranscriptAnalysis(
   const saved = otherSource ? undefined : alignment?.saved;
   const generated = current?.generated;
   const resume = generated?.partial ? { duration: generated.duration, phrases: generated.segments } : undefined;
-  const search = alignment?.saved.search;
+  const search = saved?.search;
   const paused = !!resume || alignment?.paused;
+  const estimates = useMemo(() => {
+    if (!saved || !search || !published || (paused && !alignment?.resume)) return [];
+    return confirmedEstimates(published.segments, saved.duration, search.pins, saved.corrections, search.estimates);
+  }, [saved, search, published, paused, alignment?.resume]);
   const generatedTranscript = useMemo(() => {
     if (!generated?.segments.length) return;
     const { segments } = generated;
@@ -172,7 +176,7 @@ export function useTranscriptAnalysis(
   };
   return {
     saved, generatedTranscript, otherSource, progress, message, start, reset,
-    paused, probe, search,
+    paused, probe, search, estimates,
     through: resume?.duration, generatedRevision: generated?.revision,
     cancel: () => job.current?.abort(),
     disabled: download?.downloading || (!!downloaded && !current),

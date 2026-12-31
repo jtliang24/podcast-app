@@ -1,5 +1,6 @@
 import type { TranscriptRef } from '../types.ts';
 import type { SpeechResult, SpokenPhrase } from './speechChunks';
+import type { MatchRun } from './transcriptMatching';
 
 /** Transcript formats the player can show, by preference (lower is better). SRT has two common types. */
 const FORMAT_RANK = new Map([
@@ -44,6 +45,8 @@ export function pickTranscript(list: TranscriptRef[] | undefined, language?: str
 
 /** One piece of a transcript: a cue, or a paragraph after grouping. Times are in seconds. */
 export interface Segment {
+  /** A display-only interval between published cues. */
+  pause?: boolean;
   /** Published start of an adjusted paragraph, used when correcting it again. */
   cueStart?: number;
   start?: number;
@@ -426,6 +429,16 @@ export interface TimingCorrection {
   mediaTime: number;
 }
 
+export interface PauseEstimate {
+  cueStart: number;
+  start: number;
+  end: number;
+  beforeOffset: number;
+  afterOffset: number;
+  before?: MatchRun;
+  after: MatchRun;
+}
+
 /** A manual correction replaces an automatic match at the same published time. */
 export function mergeTimingCorrections(
   automatic: readonly TimingCorrection[], manual: readonly TimingCorrection[],
@@ -475,6 +488,40 @@ export function applyTimingCorrections(
   return group ? groupSegments(adjusted, breaks) : adjusted;
 }
 
+/** Split at the published cue before grouping. Only display estimates supported by the effective timing. */
+export function displayTranscript(
+  segments: readonly Segment[], automatic: readonly TimingCorrection[], manual: readonly TimingCorrection[],
+  estimates: readonly PauseEstimate[], duration: number, group: boolean,
+): Segment[] | null {
+  const corrections = mergeTimingCorrections(automatic, manual);
+  const adjusted = applyTimingCorrections(segments, corrections, duration, false);
+  if (!adjusted) return null;
+  const breaks = new Set(corrections.map(correction => correction.mediaTime));
+  const byCue = new Map(estimates.map(estimate => [estimate.cueStart, estimate]));
+  const pauses = new Map<number, Segment>();
+  for (const [i, cue] of adjusted.entries()) {
+    const estimate = byCue.get(segments[i].start!);
+    if (!estimate || cue.start !== estimate.end || estimate.end > duration) continue;
+    const previous = adjusted[i - 1];
+    if (previous && previous.start! >= estimate.start) continue;
+    if (previous && manual.length) {
+      const cueStart = segments[i - 1].start!;
+      const anchor = automatic.findLast(item => item.cueStart <= cueStart);
+      const offset = anchor ? anchor.mediaTime - anchor.cueStart : 0;
+      if (Math.abs(previous.start! - cueStart - offset) > 1e-6) continue;
+    }
+    breaks.add(estimate.end);
+    pauses.set(estimate.end, { pause: true, text: '', start: estimate.start, end: estimate.end });
+  }
+  const paragraphs = group ? groupSegments(adjusted, breaks) : adjusted;
+  return paragraphs.flatMap(paragraph => {
+    const pause = pauses.get(paragraph.start!);
+    if (!pause) return [paragraph];
+    pauses.delete(paragraph.start!);
+    return [pause, paragraph];
+  });
+}
+
 /** The index of the last paragraph that started at or before `time` (paragraphs sorted by start), or -1. */
 export function activeParagraph(paragraphs: readonly Segment[], time: number): number {
   let low = 0;
@@ -505,7 +552,8 @@ export function findMatches(paragraphs: readonly Segment[], query: string): Tran
   if (!needle) return [];
   const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   const matches: TranscriptMatch[] = [];
-  paragraphs.forEach(({ text }, paragraph) => {
+  paragraphs.forEach(({ text, pause }, paragraph) => {
+    if (pause) return;
     for (const match of text.matchAll(pattern)) {
       matches.push({ paragraph, start: match.index, end: match.index + match[0].length });
     }

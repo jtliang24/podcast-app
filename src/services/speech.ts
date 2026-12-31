@@ -101,7 +101,20 @@ export async function withSpeechSamples(
     try {
       const { duration } = await AndroidSpeech.recognize({ job, episodeId, revision });
       signal.throwIfAborted();
-      await search(duration, range => AndroidSpeech.sample({ job, ...range }));
+      let reopen = false;
+      await search(duration, async range => {
+        signal.throwIfAborted();
+        // A failed native probe releases the decoder. Reopen it only if the search needs another clip.
+        if (reopen) {
+          const next = await AndroidSpeech.recognize({ job, episodeId, revision });
+          signal.throwIfAborted();
+          if (next.duration !== duration) throw new Error('The download changed. Try again.');
+        }
+        reopen = true;
+        const result = await AndroidSpeech.sample({ job, ...range });
+        reopen = false;
+        return result;
+      });
     } finally {
       signal.removeEventListener('abort', stop);
       if (!signal.aborted) stop();
