@@ -172,20 +172,33 @@ or replaced.
 
 Generation saves progress in roughly five-minute chunks. For a timed transcript
 from the feed, **Align transcript** checks roughly one minute of audio at each
-end. Matching offsets let it skip the interior. When offsets differ, it searches
-between the matches for the first cue after each break. Each match needs two
-nearby cues with unique four-word phrases and offsets within two seconds.
+end. Matching offsets let it skip the interior. When offsets differ, it checks
+short clips near the first cue after each break. Each match needs two nearby
+cues with unique four-word phrases and offsets within two seconds.
 
-The search assumes the download only adds ads lasting at least one minute,
-with insertion points at least ten minutes apart. It checks up to half the
-episode, or one sample of up to a minute for episodes under two minutes.
-Silence, repeated phrases, edits and closely spaced breaks can leave timing
-uncertain. The panel shows the samples checked and any ranges that need manual
-sync. Confirmed corrections remain available.
+An **Estimated pause** shows the playback range and duration of extra audio.
+The estimate uses the first confirmed cue after the break and the offsets on
+both sides. The previous spoken line may end earlier. The extra audio could be
+an ad, music, silence or other material. A sponsor read in both copies can
+help match the timing like any other speech. Tap a pause in Now Playing to
+seek to its start. Playback continues normally.
+
+The search assumes insertions last at least one minute and start at least ten
+minutes apart in the transcript. It checks up to half the episode, including
+retries, or one sample of up to a minute for episodes under two minutes.
+Silence, repeated phrases, missed lines, edits and closely spaced breaks can
+leave timing uncertain. The panel shows the samples checked, the current
+search range and the intervals that need review. Extra audio at the end may
+have no matching cue. A manual correction can hide a conflicting estimate.
+**Reset sync** removes saved timing and pauses. Estimates apply to the
+downloaded copy used for the search.
 
 Cancel or close the transcript to stop. Reopen it and select **Resume** to
-continue from the last generation chunk or alignment sample. Older unfinished
-alignments restart with sampling. Completed alignments remain available.
+continue from the last generation chunk or alignment sample. The app saves
+recognized phrases locally so it can revisit uncertain boundaries. Older
+unfinished alignments restart with sampling. Completed timings remain
+available. Select **Align transcript** again to check for pauses when an
+older alignment lacks enough evidence.
 
 Generate transcript and Align transcript share the 32.2 MB multilingual Whisper
 Tiny Q5_1 model, downloaded on first use. A Web Worker or the Android app checks
