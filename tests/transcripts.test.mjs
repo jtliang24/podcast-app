@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchTranscript } from '../src/services/transcriptMatching.ts';
 import { stitchSpeech } from '../src/services/speechChunks.ts';
 import {
   activeParagraph, applyTimingCorrections, decodeEntities, displayTranscript, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
@@ -23,20 +22,6 @@ test('five-minute checkpoints preserve crossing phrases and discard repeated aud
   assert.deepEqual(complete.phrases, [crossing, next, last]);
   const resume = stitchSpeech(first);
   assert.deepEqual(resume({ duration: 607, phrases: [crossing, next, last] }, true), complete);
-});
-
-test('partial alignment can confirm a timing shift across the boundary after resuming', () => {
-  const cues = [
-    { start: 285, text: 'The first train arrived at the station.' },
-    { start: 295, text: 'A family waited on the platform.' },
-  ];
-  const speech = cues.map(cue => ({ ...cue, start: cue.start + 10, end: cue.start + 15 }));
-  const first = stitchSpeech()({ duration: 300, phrases: speech }, false);
-  assert.deepEqual(matchTranscript(cues, first.phrases, true), []);
-  const second = stitchSpeech(first)({ duration: 600, phrases: speech }, false);
-  assert.deepEqual(matchTranscript(cues, second.phrases, true), [{ cueStart: 285, mediaTime: 295 }]);
-  const complete = stitchSpeech(second)({ duration: 612, phrases: [] }, true);
-  assert.deepEqual(matchTranscript(cues, complete.phrases), [{ cueStart: 285, mediaTime: 295 }]);
 });
 
 test('generated cues use audio times, skip empty or invalid phrases and support search and playback', () => {
@@ -354,31 +339,73 @@ test('two inserted breaks split grouped cues and change the seek and highlight t
   assert.deepEqual(applyTimingCorrections(adBreakCues, [], 235), published);
 });
 
-test('a pause splits a paragraph and owns exactly its playback interval', () => {
+test('a gap splits a paragraph and owns exactly its playback interval', () => {
   const cues = [
     { start: 714, end: 720, text: 'The train pulled into the station.' },
     { start: 720, end: 725, text: 'We stepped onto the platform.' },
   ];
   const original = structuredClone(cues);
-  const automatic = [{ cueStart: 714, mediaTime: 744 }, { cueStart: 720, mediaTime: 840 }];
-  const estimates = [{ cueStart: 720, start: 750, end: 840, beforeOffset: 30, afterOffset: 120 }];
+  const corrections = [{ cueStart: 714, mediaTime: 744 }, { cueStart: 720, mediaTime: 840 }];
+  const timing = { corrections, gaps: [{ cueStart: 720, start: 750, end: 840 }] };
   assert.equal(groupSegments(cues).length, 1);
   for (const group of [true, false]) {
-    const rows = displayTranscript(cues, automatic, [], estimates, 900, group);
+    const rows = displayTranscript(cues, timing, [], 900, group);
     assert.deepEqual(rows.map(row => row.start), [744, 750, 840]);
-    assert.deepEqual(rows[1], { pause: true, text: '', start: 750, end: 840 });
+    assert.deepEqual(rows[1], { gap: true, text: '', start: 750, end: 840 });
     for (const [time, index] of [[749.99, 0], [750, 1], [750.01, 1], [839.99, 1], [840, 2], [840.01, 2], [750, 1]]) {
       assert.equal(activeParagraph(rows, time), index);
     }
-    assert.deepEqual(findMatches(rows, 'Estimated pause'), []);
     assert.equal(findMatches(rows, 'platform')[0].paragraph, 2);
   }
   for (const manual of [[{ cueStart: 714, mediaTime: 740 }], [{ cueStart: 720, mediaTime: 845 }]]) {
-    assert.ok(!displayTranscript(cues, automatic, manual, estimates, 900, true).some(row => row.pause));
+    assert.ok(!displayTranscript(cues, timing, manual, 900, true).some(row => row.gap));
   }
-  assert.ok(!displayTranscript(cues, [], automatic, [], 900, true).some(row => row.pause));
-  assert.deepEqual(displayTranscript(cues, [], [], [], 900, true), groupSegments(cues));
+  assert.ok(!displayTranscript(cues, { corrections: [] }, corrections, 900, true).some(row => row.gap));
+  assert.deepEqual(displayTranscript(cues, { corrections: [] }, [], 900, true), groupSegments(cues));
   assert.deepEqual(cues, original);
+});
+
+test('pre-roll and post-roll audio get their own rows, even if the player reports a shorter length', () => {
+  const cues = [{ start: 0, end: 5, text: 'Welcome.' }, { start: 5, end: 9, text: 'Goodbye.' }];
+  const timing = {
+    corrections: [{ cueStart: 0, mediaTime: 60 }],
+    gaps: [{ cueStart: 0, start: 0, end: 60 }, { start: 69, end: 100 }],
+  };
+  const rows = displayTranscript(cues, timing, [], 99.9, true);
+  assert.deepEqual(rows.map(row => [!!row.gap, row.start, row.end]), [[true, 0, 60], [false, 60, 69], [true, 69, 99.9]]);
+});
+
+test('cues the download lacks are kept but never play, and a manual correction restores them', () => {
+  const cues = [
+    { start: 0, end: 5, text: 'Before the break.' },
+    { start: 5, end: 10, text: 'An old advert.' },
+    { start: 10, end: 15, text: 'More of the advert.' },
+    { start: 15, end: 20, text: 'After the break.' },
+  ];
+  const timing = { corrections: [{ cueStart: 15, mediaTime: 5 }], skipped: [{ from: 1, to: 3 }] };
+  assert.equal(applyTimingCorrections(cues, timing.corrections, 10), null);
+  const rows = displayTranscript(cues, timing, [], 10, true);
+  assert.deepEqual(rows.map(row => [row.text, !!row.skipped, row.start]), [
+    ['Before the break.', false, 0], ['An old advert. More of the advert.', true, 5], ['After the break.', false, 5],
+  ]);
+  assert.deepEqual([0, 4.9, 5, 9].map(time => activeParagraph(rows, time)), [0, 0, 2, 2]);
+  assert.equal(findMatches(rows, 'advert').length, 2);
+
+  const manual = [{ cueStart: 10, mediaTime: 4.5 }];
+  const restored = applyTimingCorrections(cues, mergeTimingCorrections(timing.corrections, manual), 10, false, timing.skipped);
+  assert.deepEqual(restored.map(row => [!!row.skipped, row.start]), [[false, 0], [true, 4.5], [false, 4.5], [false, 5]]);
+
+  const ending = applyTimingCorrections(cues, [], 10, false, [{ from: 2, to: 4 }]);
+  assert.equal(activeParagraph(ending, 10), 1);
+});
+
+test('only cues with automatic timing are marked approximate', () => {
+  const cues = [0, 5, 10, 15].map(start => ({ start, end: start + 5, text: `Line at ${start}.` }));
+  const timing = { corrections: [{ cueStart: 0, mediaTime: 10 }], approximate: [{ start: 14, end: 22 }] };
+  const marks = manual => displayTranscript(cues, timing, manual, 60, false).map(row => !!row.approximate);
+  assert.deepEqual(marks([]), [false, true, true, false]);
+  assert.deepEqual(marks([{ cueStart: 10, mediaTime: 21 }]), [false, true, false, false]);
+  assert.deepEqual(displayTranscript(cues, timing, [], 60, true).map(row => row.start), [10, 15, 25]);
 });
 
 test('manual sync can replace a match or add a negative offset until the next anchor', () => {
@@ -416,66 +443,4 @@ test('two voices in a single cue keep the same corrected time, including fractio
   const segments = [{ start: 3.6, speaker: 'Anna', text: 'A' }, { start: 3.6, speaker: 'Bob', text: 'B' }];
   const adjusted = applyTimingCorrections(segments, [{ cueStart: 3.6, mediaTime: 0.1 }], 10);
   assert.deepEqual(adjusted.map(p => p.start), [0.1, 0.1]);
-});
-
-test('speech matches locate both breaks before grouping, including a cue at a window boundary', () => {
-  const cues = [
-    { start: 0, end: 5, text: 'The first train arrived at the station.' },
-    { start: 5, end: 10, text: 'A family waited on the platform.' },
-    ...adBreakCues.slice(1),
-  ];
-  const shifts = [0, 0, 0, 30, 30, 30, 45, 45];
-  const speech = cues.map(({ text, start, end }, i) => ({
-    text: text.toUpperCase().replaceAll(' ', '  ').replace('.', '!'),
-    start: start + shifts[i], end: end + shifts[i],
-  }));
-  const corrections = matchTranscript(cues, speech);
-  assert.deepEqual(corrections, adBreaks);
-  assert.deepEqual(applyTimingCorrections(cues, corrections, 235).map(row => row.start), [0, 55, 90, 205, 225]);
-  assert.deepEqual(matchTranscript(cues, cues), []);
-});
-
-test('a single displaced match and ambiguous repeats cannot create a timing jump', () => {
-  const cues = [
-    { start: 0, end: 4, text: 'The first train arrived at the station.' },
-    { start: 5, end: 9, text: 'A family waited on the platform.' },
-    { start: 10, end: 14, text: 'The first train arrived at the station.' },
-    { start: 15, end: 19, text: 'Our journey began with a steep climb.' },
-    { start: 20, end: 24, text: 'We passed a field of wild flowers.' },
-  ];
-  const speech = cues.map(cue => ({ ...cue, start: cue.start === 5 ? 35 : cue.start }));
-  assert.deepEqual(matchTranscript(cues, speech), []);
-  assert.throws(() => matchTranscript(cues.slice(0, 3), speech), /manual sync/);
-  assert.throws(() => matchTranscript(cues.slice(3), [...cues.slice(3), ...cues.slice(3)]), /manual sync/);
-});
-
-test('speech matching supports scripts without spaces and follows negative timing shifts', () => {
-  const cues = [
-    { start: 30, end: 35, text: '駅に到着しました。' },
-    { start: 35, end: 40, text: '明日は雨が降ります。' },
-  ];
-  const speech = cues.map(cue => ({ ...cue, start: cue.start - 10, end: cue.end - 10 }));
-  assert.deepEqual(matchTranscript(cues, speech), [{ cueStart: 30, mediaTime: 20 }]);
-});
-
-test('neighboring timestamps correct early estimates and recover a misheard first line', () => {
-  const cues = [
-    ...adBreakCues.slice(2, 4),
-    { start: 75, text: 'White clouds covered the highest peak.' },
-    { start: 80, text: 'The forest was full of pine trees.' },
-    { start: 85, text: 'There was a bridge above the water.' },
-    ...adBreakCues.slice(5),
-    { start: 190, text: 'We stepped onto the crowded platform.' },
-    { start: 195, text: 'The station looked almost familiar.' },
-  ];
-  const offsets = [28, 28, 29, 29, 29, 45, 45, 44, 44];
-  const spoken = cues.map((cue, index) => ({
-    ...cue, start: cue.start + offsets[index], end: cue.start + offsets[index] + 5,
-  }));
-  spoken[5].text = 'The second trainer Ive from the North.';
-  const corrections = matchTranscript(cues, spoken);
-  assert.deepEqual(corrections, [{ cueStart: 60, mediaTime: 89 }, { cueStart: 180, mediaTime: 224 }]);
-  // The extra occurrence makes the approximate match ambiguous.
-  spoken.push({ ...spoken[5], start: 246 });
-  assert.equal(matchTranscript(cues, spoken)[1].cueStart, 185);
 });

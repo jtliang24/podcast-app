@@ -1,6 +1,5 @@
 import type { TranscriptRef } from '../types.ts';
 import type { SpeechResult, SpokenPhrase } from './speechChunks';
-import type { MatchRun } from './transcriptMatching';
 
 /** Transcript formats the player can show, by preference (lower is better). SRT has two common types. */
 const FORMAT_RANK = new Map([
@@ -45,8 +44,12 @@ export function pickTranscript(list: TranscriptRef[] | undefined, language?: str
 
 /** One piece of a transcript: a cue, or a paragraph after grouping. Times are in seconds. */
 export interface Segment {
-  /** A display-only interval between published cues. */
-  pause?: boolean;
+  /** A display-only interval of audio with no published cues, such as an inserted ad. */
+  gap?: boolean;
+  /** The download lacks this speech, so it has no playback time of its own. */
+  skipped?: boolean;
+  /** The timing here is only known roughly. */
+  approximate?: boolean;
   /** Published start of an adjusted paragraph, used when correcting it again. */
   cueStart?: number;
   start?: number;
@@ -395,8 +398,10 @@ export function groupSegments(segments: readonly Segment[], breaks?: ReadonlySet
     const end = segment.end ?? segment.start;
     if (
       current?.start !== undefined
-      && !breaks?.has(segment.start)
+      && (segment.skipped || !breaks?.has(segment.start))
       && current.speaker === segment.speaker
+      && current.skipped === segment.skipped
+      && current.approximate === segment.approximate
       && segment.start - (current.end ?? current.start) < PARAGRAPH_GAP
       && end - current.start <= PARAGRAPH_LENGTH
     ) {
@@ -429,14 +434,27 @@ export interface TimingCorrection {
   mediaTime: number;
 }
 
-export interface PauseEstimate {
-  cueStart: number;
+/** Audio the transcript doesn't have, in playback time. */
+export interface AudioGap {
+  /** The published cue that follows it. Omitted after the last cue. */
+  cueStart?: number;
   start: number;
   end: number;
-  beforeOffset: number;
-  afterOffset: number;
-  before?: MatchRun;
-  after: MatchRun;
+}
+
+/** Cues the download doesn't have, as indexes from `from` up to but not including `to`. */
+export interface SkippedCues {
+  from: number;
+  to: number;
+}
+
+/** Everything the alignment knows about a download's timing. */
+export interface TranscriptTiming {
+  corrections: readonly TimingCorrection[];
+  gaps?: readonly AudioGap[];
+  skipped?: readonly SkippedCues[];
+  /** Playback ranges where the timing is only known roughly. */
+  approximate?: readonly { start: number; end: number }[];
 }
 
 /** A manual correction replaces an automatic match at the same published time. */
@@ -453,11 +471,13 @@ export function mergeTimingCorrections(
  * Apply each anchor through the cue before the next one. Work from the published cues on every pass
  * so adjusting a paragraph twice never compounds offsets. Reject the entire change if any cue would
  * move backwards or outside the audio. Cues with the same published time can share a timestamp.
+ * Skipped cues take the time playback reaches next, and an anchor on one of them puts it back.
  */
 export function applyTimingCorrections(
   segments: readonly Segment[], corrections: readonly TimingCorrection[], duration: number, group = true,
+  skipped: readonly SkippedCues[] = [],
 ): Segment[] | null {
-  if (!corrections.length) return group ? groupSegments(segments) : [...segments];
+  if (!corrections.length && !skipped.length) return group ? groupSegments(segments) : [...segments];
   const limit = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
   const adjusted: Segment[] = [];
   const breaks = new Set<number>();
@@ -465,7 +485,8 @@ export function applyTimingCorrections(
   let offset = 0;
   let previousCue = -1;
   let previousTime = -1;
-  for (const segment of segments) {
+  let restored: SkippedCues | undefined;
+  for (const [i, segment] of segments.entries()) {
     const cueStart = segment.start;
     if (cueStart === undefined || !Number.isFinite(cueStart) || cueStart < 0 || cueStart < previousCue) return null;
     const anchor = corrections[next];
@@ -474,6 +495,13 @@ export function applyTimingCorrections(
       if (cueStart === previousCue) return null;
       offset = anchor.mediaTime - cueStart;
       next++;
+    }
+    const removed = skipped.find(range => i >= range.from && i < range.to);
+    if (removed && matches) restored = removed;
+    if (removed && removed !== restored) {
+      adjusted.push({ ...segment, cueStart, skipped: true });
+      previousCue = cueStart;
+      continue;
     }
     const start = cueStart === previousCue ? previousTime : matches ? anchor.mediaTime : cueStart + offset;
     if (!Number.isFinite(start) || start < 0 || start > limit || start < previousTime) return null;
@@ -485,44 +513,68 @@ export function applyTimingCorrections(
     previousTime = start;
   }
   if (next !== corrections.length) return null;
+  // Keep the list sorted by time without giving missing speech a place of its own.
+  let following = Number.isFinite(limit) ? limit : Math.max(0, previousTime);
+  for (let i = adjusted.length - 1; i >= 0; i--) {
+    if (adjusted[i].skipped) adjusted[i] = { ...adjusted[i], start: following, end: following };
+    else following = adjusted[i].start!;
+  }
   return group ? groupSegments(adjusted, breaks) : adjusted;
 }
 
-/** Split at the published cue before grouping. Only display estimates supported by the effective timing. */
+/**
+ * The rows to show for an aligned transcript. Split at the published cue before grouping. Gaps and
+ * approximate marks describe the automatic timing, so a manual correction that changes it hides them.
+ */
 export function displayTranscript(
-  segments: readonly Segment[], automatic: readonly TimingCorrection[], manual: readonly TimingCorrection[],
-  estimates: readonly PauseEstimate[], duration: number, group: boolean,
+  segments: readonly Segment[], automatic: TranscriptTiming, manual: readonly TimingCorrection[],
+  duration: number, group: boolean,
 ): Segment[] | null {
-  const corrections = mergeTimingCorrections(automatic, manual);
-  const adjusted = applyTimingCorrections(segments, corrections, duration, false);
-  if (!adjusted) return null;
+  const { gaps = [], skipped = [], approximate = [] } = automatic;
+  const corrections = mergeTimingCorrections(automatic.corrections, manual);
+  const adjusted = applyTimingCorrections(segments, corrections, duration, false, skipped);
+  const expected = manual.length ? applyTimingCorrections(segments, automatic.corrections, duration, false, skipped) : adjusted;
+  if (!adjusted || !expected) return adjusted;
   const breaks = new Set(corrections.map(correction => correction.mediaTime));
-  const byCue = new Map(estimates.map(estimate => [estimate.cueStart, estimate]));
-  const pauses = new Map<number, Segment>();
+  const unchanged = (i: number) => adjusted[i].skipped === expected[i].skipped
+    && Math.abs(adjusted[i].start! - expected[i].start!) < 1e-6;
+  const rows: Segment[] = [];
+  const pending = [...gaps];
+  let previous = -1;
+  const insertGap = (next: number) => {
+    const at = pending.findIndex(gap => gap.cueStart === (next < adjusted.length ? segments[next].start : undefined));
+    if (at < 0) return;
+    const [gap] = pending.splice(at, 1);
+    // The player and the file can disagree on the length by a fraction of a second.
+    const end = duration > 0 ? Math.min(gap.end, duration) : gap.end;
+    if (end <= gap.start) return;
+    if (next < adjusted.length && (!unchanged(next) || adjusted[next].start !== gap.end)) return;
+    if (previous >= 0 && (!unchanged(previous) || adjusted[previous].start! >= gap.start)) return;
+    rows.push({ gap: true, text: '', start: gap.start, end });
+  };
   for (const [i, cue] of adjusted.entries()) {
-    const estimate = byCue.get(segments[i].start!);
-    if (!estimate || cue.start !== estimate.end || estimate.end > duration) continue;
-    const previous = adjusted[i - 1];
-    if (previous && previous.start! >= estimate.start) continue;
-    if (previous && manual.length) {
-      const cueStart = segments[i - 1].start!;
-      const anchor = automatic.findLast(item => item.cueStart <= cueStart);
-      const offset = anchor ? anchor.mediaTime - anchor.cueStart : 0;
-      if (Math.abs(previous.start! - cueStart - offset) > 1e-6) continue;
-    }
-    breaks.add(estimate.end);
-    pauses.set(estimate.end, { pause: true, text: '', start: estimate.start, end: estimate.end });
+    if (!cue.skipped) insertGap(i);
+    const rough = !cue.skipped && unchanged(i) && approximate.some(range => cue.start! >= range.start && cue.start! < range.end);
+    rows.push(rough ? { ...cue, approximate: true } : cue);
+    if (!cue.skipped) previous = i;
   }
-  const paragraphs = group ? groupSegments(adjusted, breaks) : adjusted;
-  return paragraphs.flatMap(paragraph => {
-    const pause = pauses.get(paragraph.start!);
-    if (!pause) return [paragraph];
-    pauses.delete(paragraph.start!);
-    return [pause, paragraph];
-  });
+  insertGap(adjusted.length);
+  // Group the cues between gaps separately, so a paragraph never spans one.
+  if (!group) return rows;
+  const paragraphs: Segment[] = [];
+  let from = 0;
+  for (let i = 0; i <= rows.length; i++) {
+    if (i < rows.length && !rows[i].gap) continue;
+    paragraphs.push(...groupSegments(rows.slice(from, i), breaks), ...rows.slice(i, i + 1));
+    from = i + 1;
+  }
+  return paragraphs;
 }
 
-/** The index of the last paragraph that started at or before `time` (paragraphs sorted by start), or -1. */
+/**
+ * The index of the last paragraph that started at or before `time` (paragraphs sorted by start), or -1.
+ * Speech missing from the download is never playing.
+ */
 export function activeParagraph(paragraphs: readonly Segment[], time: number): number {
   let low = 0;
   let high = paragraphs.length - 1;
@@ -536,6 +588,7 @@ export function activeParagraph(paragraphs: readonly Segment[], time: number): n
       high = middle - 1;
     }
   }
+  while (found >= 0 && paragraphs[found].skipped) found--;
   return found;
 }
 
@@ -552,8 +605,8 @@ export function findMatches(paragraphs: readonly Segment[], query: string): Tran
   if (!needle) return [];
   const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
   const matches: TranscriptMatch[] = [];
-  paragraphs.forEach(({ text, pause }, paragraph) => {
-    if (pause) return;
+  paragraphs.forEach(({ text, gap }, paragraph) => {
+    if (gap) return;
     for (const match of text.matchAll(pattern)) {
       matches.push({ paragraph, start: match.index, end: match.index + match[0].length });
     }

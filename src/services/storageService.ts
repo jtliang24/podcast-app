@@ -1,5 +1,7 @@
+import { SEARCH_VERSION } from './transcriptAlignment.ts';
 import type { AlignmentSearch } from './transcriptAlignment';
-import type { TimingCorrection } from './transcripts';
+import type { AudioGap, TimingCorrection, TranscriptTiming } from './transcripts';
+import type { SpeechRange } from './speech';
 import type { SpokenPhrase } from './speechChunks';
 import type { Episode } from '../types';
 import { AndroidDownloads, isAndroid } from './android.ts';
@@ -22,21 +24,34 @@ export interface Alignment {
   digest: string;
   duration: number;
   corrections: TimingCorrection[];
-  search?: Omit<AlignmentSearch, 'duration' | 'corrections' | 'speech' | 'failed' | 'estimates'>
-    & Partial<Pick<AlignmentSearch, 'speech' | 'failed' | 'estimates'>>;
+  search?: Omit<AlignmentSearch, 'duration' | 'corrections'> | LegacySearch;
   /** Legacy partial alignments restart with sampling on resume. */
   checkpoint?: SpokenPhrase[];
+}
+
+/** A search saved before `version` was recorded. Its finished timing is still shown. */
+interface LegacySearch {
+  version?: undefined;
+  samples: SpeechRange[];
+  pending: SpeechRange[];
+  unresolved: SpeechRange[];
+  estimates?: AudioGap[];
 }
 
 export function alignmentForTranscript(record: Alignment | undefined, digest: string | undefined) {
   if (!record || record.digest !== digest) return;
   const { search, duration, corrections } = record;
+  const current = search?.version === SEARCH_VERSION ? search : undefined;
+  const timing: TranscriptTiming = {
+    corrections,
+    gaps: current ? current.gaps : search && 'estimates' in search ? search.estimates : undefined,
+    skipped: current?.skipped,
+    approximate: current?.unresolved,
+  };
   return {
-    saved: record,
+    saved: record, timing,
     paused: !!(record.checkpoint || search?.pending.length),
-    resume: search?.pending.length && search.speech && search.failed && search.estimates
-      ? { ...search, speech: search.speech, failed: search.failed, estimates: search.estimates, duration, corrections }
-      : undefined,
+    resume: current?.pending.length ? { ...current, duration, corrections } : undefined,
   };
 }
 

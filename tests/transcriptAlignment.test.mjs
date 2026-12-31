@@ -1,259 +1,215 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alignTranscript, confirmedEstimates } from '../src/services/transcriptAlignment.ts';
-import { createTranscriptMatcher } from '../src/services/transcriptMatching.ts';
+import { alignTranscript, SEARCH_VERSION } from '../src/services/transcriptAlignment.ts';
+import { createTranscriptIndex, spokenWords } from '../src/services/transcriptMatching.ts';
+import { applyTimingCorrections } from '../src/services/transcripts.ts';
 import { alignmentForTranscript } from '../src/services/storageService.ts';
+import { simulateEpisode } from './helpers/speechSimulator.mjs';
 
-function fixture(length, breaks = [], options = {}) {
-  const cues = [];
-  const phrases = [];
-  let offset = 0;
-  for (let start = 0; start < length; start += 5) {
-    offset += breaks.find(([cue]) => cue === start)?.[1] ?? 0;
-    const text = options.text?.(start) ?? (options.repeated ? 'An introduction we have heard before' : 'This is line ' + start);
-    cues.push({ start, end: start + 5, text });
-    if (!options.missing?.(start)) phrases.push({ start: start + offset, end: start + offset + 5, text });
-  }
-  const duration = length + offset;
-  const calls = [];
-  const sample = async range => {
-    calls.push(range);
-    const heard = phrases.filter(p => p.start >= range.start && p.end <= range.end);
-    return { duration: range.end, phrases: options.probe ? options.probe(range, heard, calls.length) : heard };
-  };
-  const run = async (previous, signal = new AbortController().signal, save = async () => {}) => {
-    const result = await alignTranscript(cues, duration, previous, signal, sample, save);
-    assert.ok(calls.every(range => range.start >= 0 && range.end <= duration && range.end - range.start <= 60));
-    assert.equal(new Set(calls.map(call => call.start)).size, calls.length);
-    const used = calls.reduce((sum, call) => sum + call.end - call.start, 0);
-    assert.ok(used <= (duration < 120 ? 60 : duration / 2));
-    return result;
-  };
-  return { calls, run, cues, phrases };
+const run = (episode, { previous, signal = new AbortController().signal, sample = episode.sample, save = async () => {} } = {}) =>
+  alignTranscript(episode.cues, episode.duration, previous, signal, sample, save);
+
+/** The share of cues within two seconds of where they are spoken, or skipped when the download lacks them. */
+function accuracy({ cues, duration, mediaTime }, { corrections, skipped }) {
+  const rows = applyTimingCorrections(cues, corrections, duration, false, skipped);
+  assert.ok(rows, 'the timing can be applied');
+  const right = rows.filter((row, i) => {
+    const expected = mediaTime(cues[i].start);
+    return expected === undefined ? row.skipped : !row.skipped && Math.abs(row.start - expected) <= 2;
+  });
+  return right.length / rows.length;
 }
 
-test('equal endpoint offsets skip the interior and a pre-roll shifts the first cue', async () => {
-  const clean = fixture(3600);
-  const result = await clean.run();
-  assert.deepEqual(result.corrections, []);
-  assert.deepEqual(result.unresolved, []);
-  assert.deepEqual(clean.calls, [{ start: 0, end: 60 }, { start: 3540, end: 3600 }]);
-  const delayed = fixture(3600, [[0, 120]]);
-  const shifted = await delayed.run();
-  assert.deepEqual(shifted.corrections, [{ cueStart: 0, mediaTime: 120 }]);
-  assert.deepEqual(shifted.unresolved, []);
+const scenarios = {
+  'no ads': {},
+  'one 15-second ad': { inserted: [[1500, 15]] },
+  'pre-roll, two breaks and post-roll': { inserted: [[0, 90], [1000, 60], [2300, 120], [3600, 60]] },
+  'four breaks of different lengths': { inserted: [[0, 30], [700, 45], [1500, 15], [2600, 120]] },
+  'breaks five minutes apart': { inserted: [[1200, 60], [1500, 90]] },
+  'three-minute breaks': { inserted: [[0, 265], [975, 187], [2050, 192], [3600, 150]] },
+  'a missing ad': { removed: [[1500, 60]] },
+  'a missing opening': { removed: [[0, 30]] },
+  'a missing ending': { removed: [[3540, 60]] },
+  'one ad missing and another inserted': { removed: [[900, 45]], inserted: [[2400, 90]] },
+  'ads that repeat a sponsor read': { sponsor: [2000, 60], inserted: [[0, 60], [1200, 90]] },
+  'cues under four words': { cue: [1, 4], inserted: [[0, 60], [1200, 60], [2400, 30]] },
+  'paragraph-length cues': { cue: [60, 120], inserted: [[0, 60], [1200, 60], [2400, 30]] },
+  'a four-minute episode': { length: 240, inserted: [[0, 20]] },
+};
+
+for (const [name, options] of Object.entries(scenarios)) {
+  test(`at least 95% of cues land within two seconds: ${name}`, async t => {
+    for (const errors of [0, 0.25, 0.35]) {
+      let samples = 0;
+      for (let seed = 1; seed <= 4; seed++) {
+        const episode = simulateEpisode(seed, { ...options, errors });
+        const result = await run(episode);
+        const share = accuracy(episode, result);
+        assert.ok(share >= 0.95, `seed ${seed} at ${errors} errors: ${share}`);
+        const changes = (options.inserted ?? []).filter(([time]) => time < (options.length ?? 3600)).length
+          + (options.removed ?? []).filter(([time, seconds]) => time + seconds < 3600).length;
+        // Holding the first cue at zero can add a correction that barely changes the offset.
+        const offsets = [0, ...result.corrections.map(item => item.mediaTime - item.cueStart)];
+        const found = offsets.filter((offset, i) => i && Math.abs(offset - offsets[i - 1]) > 2).length;
+        assert.equal(found, changes, `seed ${seed} at ${errors} errors: breaks`);
+        assert.equal(result.gaps.length, options.inserted?.length ?? 0);
+        assert.ok(episode.calls.every(range => range.start >= 0 && range.end <= episode.duration && range.end - range.start <= 29));
+        assert.ok(episode.calls.reduce((sum, range) => sum + range.end - range.start, 0) <= episode.duration / 2);
+        samples += episode.calls.length;
+      }
+      t.diagnostic(`${errors * 100}% word errors: ${samples / 4} samples per episode`);
+    }
+  });
+}
+
+test('a break whose cues nearly collide after a missing ad keeps every confirmed offset', async () => {
+  for (const seed of [20, 36, 41, 43, 48]) {
+    const episode = simulateEpisode(seed, { removed: [[900, 45]], inserted: [[2400, 90]] });
+    const result = await run(episode);
+    assert.equal(result.corrections.length, 2);
+    assert.ok(accuracy(episode, result) >= 0.95);
+  }
 });
 
-test('two insertions ten minutes apart have separate correction points', async () => {
-  const episode = fixture(3600, [[1200, 60], [1800, 90]]);
-  const result = await episode.run();
-  assert.deepEqual(result.corrections, [{ cueStart: 1200, mediaTime: 1260 }, { cueStart: 1800, mediaTime: 1950 }]);
-  assert.deepEqual(result.unresolved, []);
+test('matching ends skip the interior', async () => {
+  const episode = simulateEpisode(1);
+  const result = await run(episode);
+  assert.deepEqual(episode.calls, [{ start: 0, end: 29 }, { start: 3571, end: 3600 }]);
+  assert.deepEqual([result.corrections, result.gaps, result.skipped, result.unresolved], [[], [], [], []]);
 });
 
-test('long ads covering the midpoint require retries on either side', async () => {
-  const episode = fixture(2400, [[1200, 420]]);
-  const result = await episode.run();
-  assert.deepEqual(result.corrections, [{ cueStart: 1200, mediaTime: 1620 }]);
-  assert.deepEqual(result.unresolved, []);
-  assert.ok(episode.calls.some(({ start, end }) => start >= 1200 && end <= 1620));
+test('gaps cover the inserted audio', async () => {
+  const episode = simulateEpisode(2, { inserted: [[0, 60], [1500, 30], [3600, 45]] });
+  const { gaps } = await run(episode);
+  const expected = [[0, 60], [1560, 1590], [3690, 3735]];
+  assert.equal(gaps.length, 3);
+  for (const [i, gap] of gaps.entries()) {
+    assert.ok(Math.abs(gap.start - expected[i][0]) <= 3 && Math.abs(gap.end - expected[i][1]) <= 3, JSON.stringify(gap));
+  }
+  assert.equal(gaps[2].cueStart, undefined);
 });
 
-test('one sample can establish two runs, each with its own median offset', () => {
-  const { cues, phrases } = fixture(30, [[15, 60]]);
-  phrases[0].start++;
-  phrases[4].start++;
-  assert.deepEqual(createTranscriptMatcher(cues)(phrases), [
-    { first: 0, last: 2, offset: 0 }, { first: 3, last: 5, offset: 60 },
-  ]);
+test('an ad swapped for a longer one keeps the later offset and marks the edge approximate', async () => {
+  const episode = simulateEpisode(1, { removed: [[1500, 30]], inserted: [[1500, 90]] });
+  const result = await run(episode);
+  assert.ok(accuracy(episode, result) >= 0.95);
+  assert.equal(result.unresolved.length, 1);
+  const [{ start, end }] = result.unresolved;
+  assert.ok(start > 1480 && end < 1610, `${start}-${end}`);
 });
 
-test('repetition and silence leave an unresolved range without inventing an ad', async () => {
-  for (const options of [{ repeated: true }, { missing: () => true }]) {
-    const episode = fixture(600, [], options);
-    const result = await episode.run();
-    assert.deepEqual(result.unresolved, [{ start: 0, end: 600 }]);
+test('silence and unrelated speech stop early without inventing timing', async () => {
+  const other = simulateEpisode(99);
+  for (const sample of [async range => ({ duration: range.end, phrases: [] }), other.sample]) {
+    const episode = simulateEpisode(1);
+    const calls = [];
+    const result = await run(episode, { sample: range => { calls.push(range); return sample(range); } });
+    assert.ok(calls.length <= 14);
     assert.deepEqual(result.corrections, []);
-    assert.deepEqual(result.pending, []);
+    assert.deepEqual(result.unresolved, [{ start: 0, end: 3600 }]);
   }
 });
 
-test('short episodes use one bounded probe and longer episodes respect the half-duration limit', async () => {
-  for (const length of [35, 95, 120, 180, 235, 240]) {
-    const episode = fixture(length);
-    const result = await episode.run();
-    assert.equal(episode.calls.length, length < 120 ? 1 : 2);
-    assert.deepEqual(result.unresolved, length === 95 ? [{ start: 55, end: 95 }] : []);
-  }
-});
-
-test('cancellation and resume preserve pins, ranges and pending work', async () => {
-  const episode = fixture(3600, [[900, 90]]);
+test('a cancelled search resumes to the same result without repeating samples', async () => {
+  const options = { inserted: [[0, 60], [1500, 45]], errors: 0 };
+  const complete = await run(simulateEpisode(3, options));
+  const episode = simulateEpisode(3, options);
   const controller = new AbortController();
   let saved;
-  await assert.rejects(episode.run(undefined, controller.signal, async state => {
-    saved = structuredClone(state);
-    if (state.samples.length === 3) controller.abort();
+  await assert.rejects(run(episode, {
+    signal: controller.signal,
+    save: async state => {
+      saved = structuredClone(state);
+      if (state.samples.length === 5) controller.abort();
+    },
   }), { name: 'AbortError' });
-  assert.ok(saved.pending.length && saved.pins.length);
-  assert.ok(saved.speech.length);
-  const result = await episode.run(saved);
-  assert.deepEqual(result.corrections, [{ cueStart: 900, mediaTime: 990 }]);
-  assert.deepEqual(result.unresolved, []);
-  assert.deepEqual(episode.calls, result.samples);
-  assert.ok(saved.speech.every(phrase => result.speech.some(item => item.start === phrase.start && item.text === phrase.text)));
+  assert.equal(saved.samples.length, 5);
+  assert.equal(saved.pending.length, 1);
+  const result = await run(episode, { previous: saved });
+  assert.equal(new Set(episode.calls.map(range => range.start)).size, episode.calls.length);
+  assert.deepEqual(result.samples.map(({ start }) => start), complete.samples.map(({ start }) => start));
+  assert.equal(accuracy(episode, result), 1);
 });
 
-test('an unmatchable gap keeps the confirmed pre-roll and flags a range for manual sync', async () => {
-  const episode = fixture(3600, [[0, 60], [1800, 90]], { missing: time => time > 1400 && time < 2200 });
-  const result = await episode.run();
-  assert.deepEqual(result.corrections, [{ cueStart: 0, mediaTime: 60 }]);
-  assert.equal(result.unresolved.length, 1);
-  assert.ok(result.unresolved[0].start < 1860 && result.unresolved[0].end > 1950);
-});
-
-test('completed legacy timings survive, partial legacy speech restarts, and changed text invalidates both', () => {
-  const record = { id: 'episode', revision: 'one', digest: 'original', duration: 3600, corrections: [] };
-  const legacy = { ...record, checkpoint: [] };
-  assert.deepEqual(alignmentForTranscript(record, 'original'), { saved: record, paused: false, resume: undefined });
-  assert.deepEqual(alignmentForTranscript(legacy, 'original'), { saved: legacy, paused: true, resume: undefined });
-  assert.equal(alignmentForTranscript(record, 'changed'), undefined);
-  assert.equal(alignmentForTranscript(legacy, 'changed'), undefined);
-});
-
-test('a checkpoint from a different audio duration is discarded', async () => {
-  const episode = fixture(3600);
-  const old = await fixture(2400, [[600, 60]]).run();
-  const state = await episode.run(old);
-  assert.equal(state.duration, 3600);
-  assert.deepEqual(state.corrections, []);
-  assert.equal(episode.calls.length, 2);
-});
-
-test('a short offset change outside the ad assumptions requires manual sync', async () => {
-  const episode = fixture(1200, [[600, 12]]);
-  const state = await episode.run();
-  assert.deepEqual(state.corrections, []);
-  assert.equal(state.unresolved.length, 1);
-});
-
-test('measure both boundaries and the sampling cost on known timelines', async t => {
-  const cases = [
-    ['clean', [], {}],
-    ['matched sponsor read', [], { text: time => time === 0 ? 'This episode is sponsored by the station' : undefined }],
-    ['music', [[720, 90]], {}],
-    ['long pause', [[1200, 420]], {}],
-    ['pre-roll and second break', [[0, 75], [720, 90]], {}],
-    ['ten minutes apart', [[1200, 60], [1800, 90]], {}],
-    ['sample boundary', [[60, 60]], {}],
-  ];
-  for (const [name, shifts, options] of cases) {
-    const episode = fixture(3600, shifts, options);
-    const result = await episode.run();
-    let offset = 0;
-    const expected = shifts.map(([cue, length]) => {
-      const start = cue + offset;
-      offset += length;
-      return { cue, start, end: cue + offset };
-    });
-    const missed = expected.filter(point => !result.estimates.some(item => item.cueStart === point.cue)).length;
-    const falsePositives = result.estimates.filter(item => !expected.some(point => point.cue === item.cueStart)).length;
-    const startErrors = result.estimates.map((item, i) => item.start - expected[i].start);
-    const endErrors = result.estimates.map((item, i) => item.end - expected[i].end);
-    const seconds = episode.calls.reduce((total, range) => total + range.end - range.start, 0);
-    t.diagnostic(JSON.stringify({ name, startErrors, endErrors, missed, falsePositives, unresolved: result.unresolved.length, seconds }));
-    assert.equal(missed, 0);
-    assert.equal(falsePositives, 0);
-    assert.ok(startErrors.every(error => error === 0));
-    assert.ok(endErrors.every(error => error === 0));
-    assert.deepEqual(result.unresolved, []);
-    assert.ok(episode.calls.slice(2).every(range => range.end - range.start <= 30));
+test('a checkpoint from another version or audio length is discarded', async () => {
+  const saved = await run(simulateEpisode(4));
+  for (const previous of [{ ...saved, version: SEARCH_VERSION - 1 }, { ...saved, duration: 3000 }]) {
+    const episode = simulateEpisode(4);
+    await run(episode, { previous });
+    assert.equal(episode.calls.length, 2);
   }
 });
 
-test('the previous offset contributes to both boundaries, even with an unsupported opening shift', async () => {
-  const state = await fixture(2400, [[0, 30], [720, 90]]).run();
-  const [pause] = state.estimates;
-  assert.deepEqual([pause.cueStart, pause.start, pause.end, pause.beforeOffset, pause.afterOffset], [720, 750, 840, 30, 120]);
-  assert.deepEqual(state.unresolved, [{ start: 0, end: 30 }]);
-  assert.equal(state.corrections.at(-1).mediaTime, 840);
-});
-
-test('a missing first line leaves a bounded gap and a targeted retry can recover it', async () => {
-  const missing = await fixture(1200, [[600, 60]], { missing: time => time === 600 }).run();
-  assert.deepEqual(missing.estimates, []);
-  assert.deepEqual(missing.unresolved, [{ start: 595, end: 665 }]);
-  const retry = fixture(1200, [[600, 60]], {
-    probe: (range, heard, count) => count === 3 ? [] : heard,
-  });
-  const result = await retry.run();
-  assert.ok(retry.calls.length > 3);
-  assert.deepEqual(result.unresolved, []);
-  assert.deepEqual(result.estimates.map(item => [item.start, item.end]), [[600, 660]]);
-});
-
-test('a misheard first line can be confirmed by the next two matches', async () => {
-  const episode = fixture(1200, [[600, 90]], {
-    text: time => time === 600 ? 'A train stopped at the old station' : undefined,
-  });
-  episode.phrases[120].text = 'A train stopping at the old station';
-  const result = await episode.run();
-  assert.equal(result.estimates[0].after.preceding, 120);
-  assert.deepEqual(result.corrections, [{ cueStart: 600, mediaTime: 690 }]);
-  assert.deepEqual(result.unresolved, []);
-});
-
-test('a late first cue alone cannot establish a pre-roll and a trailing gap stays open', async () => {
-  const episode = fixture(600);
-  episode.cues.splice(0, 15);
-  episode.cues.splice(-15);
-  const result = await episode.run();
-  assert.deepEqual(result.estimates, []);
-  assert.deepEqual(result.unresolved, [{ start: 525, end: 600 }]);
-});
-
-test('a single jump that could contain two insertions remains open across widely spaced cues', async () => {
-  const episode = fixture(1200, [[900, 120]]);
-  episode.cues.splice(12, 168);
-  const result = await episode.run();
-  assert.deepEqual(result.estimates, []);
-  assert.deepEqual(result.unresolved, [{ start: 55, end: 1020 }]);
-});
-
-test('a failed decoder probe counts toward the budget and preserves other confirmed evidence', async () => {
-  const episode = fixture(3600, [[0, 75], [1200, 90]], {
-    probe: (range, heard, count) => {
-      if (count === 3) throw new Error('decoder failed');
-      return heard;
+test('failed decoder probes count toward the budget and the rest still align', async () => {
+  const episode = simulateEpisode(5, { inserted: [[0, 60], [1800, 60]] });
+  let count = 0;
+  const result = await run(episode, {
+    sample: range => {
+      if (++count % 4 === 0) throw new Error('decoder failed');
+      return episode.sample(range);
     },
   });
-  const result = await episode.run();
-  assert.deepEqual(result.failed, [episode.calls[2]]);
-  assert.ok(result.unresolved.some(gap => gap.start <= episode.calls[2].start && gap.end >= episode.calls[2].end));
-  assert.deepEqual(result.estimates.map(item => [item.start, item.end]), [[0, 75], [1275, 1365]]);
+  assert.ok(result.samples.some(item => item.failed));
+  assert.ok(accuracy(episode, result) >= 0.95);
 });
 
-test('an overlapping retry preserves the last verified cue when Whisper changes its wording', async () => {
-  const episode = fixture(600, [], {
-    missing: time => time === 595,
-    probe: (range, heard, count) => count <= 2 ? heard : heard.map(phrase =>
-      phrase.start === 585 ? { ...phrase, text: 'This is line 590' } : phrase),
-  });
-  const result = await episode.run();
-  assert.ok(episode.calls.length > 2);
-  assert.equal(result.pins.at(-1).last, 118);
-  assert.deepEqual(result.unresolved, [{ start: 590, end: 600 }]);
-});
-
-test('legacy pins can restore a pause, but invalid ranges and old unfinished searches need a fresh search', async () => {
-  const episode = fixture(1200, [[600, 60]]);
-  const { duration, corrections, pins, estimates, ...search } = await episode.run();
-  assert.deepEqual(confirmedEstimates(episode.cues, duration, pins, corrections), estimates);
-  for (const end of [NaN, Infinity, -1, duration + 1]) {
-    assert.deepEqual(confirmedEstimates(episode.cues, duration, pins, corrections, [{ ...estimates[0], end }]), []);
+test('finished older timings stay usable, unfinished ones restart, and changed text invalidates both', () => {
+  const record = { id: 'episode', revision: 'one', digest: 'original', duration: 3600, corrections: [] };
+  const gap = { cueStart: 600, start: 600, end: 660 };
+  const legacy = pending => ({ ...record, search: { samples: [], pending, unresolved: [{ start: 1, end: 2 }], estimates: [gap] } });
+  const finished = alignmentForTranscript(legacy([]), 'original');
+  assert.equal(finished.paused, false);
+  assert.deepEqual(finished.timing.gaps, [gap]);
+  for (const old of [legacy([{ start: 0, end: 60 }]), { ...record, checkpoint: [] }]) {
+    const restored = alignmentForTranscript(old, 'original');
+    assert.equal(restored.paused, true);
+    assert.equal(restored.resume, undefined);
+    assert.equal(alignmentForTranscript(old, 'changed'), undefined);
   }
-  const old = { digest: 'old', duration, corrections, search: { ...search, pins, speech: undefined, pending: [{ start: 0, end: 60 }] } };
-  const restored = alignmentForTranscript(old, 'old');
-  assert.equal(restored.paused, true);
-  assert.equal(restored.resume, undefined);
+  assert.equal(alignmentForTranscript(record, 'original').paused, false);
+  const current = { version: SEARCH_VERSION, samples: [], pending: [{ start: 0, end: 29 }], unresolved: [], gaps: [], skipped: [] };
+  assert.deepEqual(alignmentForTranscript({ ...record, search: current }, 'original').resume, { ...current, duration: 3600, corrections: [] });
+});
+
+const cuesFor = lines => lines.map((text, i) => ({ start: i * 5, end: i * 5 + 5, text }));
+const spoken = (cues, offset) => spokenWords(cues.map(cue => ({ ...cue, start: cue.start + offset, end: cue.end + offset })));
+
+test('a sample that crosses a break gives one match for each side', () => {
+  const { cues } = simulateEpisode(6);
+  const { locate, cueOf } = createTranscriptIndex(cues);
+  const matches = locate([...spoken(cues.slice(100, 104), 0), ...spoken(cues.slice(104, 108), 60)]);
+  assert.deepEqual(matches.map(match => [cueOf[match.first], cueOf[match.last], Math.round(match.offset)]), [[100, 103, 0], [104, 107, 60]]);
+});
+
+test('speech repeated in the transcript is ambiguous until its neighbors are known', () => {
+  const read = ['This show is supported by the quiet little bakery', 'on the corner of the old market square downtown'];
+  const cues = cuesFor([...read, 'Our journey began with a very steep climb', 'We passed a field of wild summer flowers', ...read]);
+  const { locate } = createTranscriptIndex(cues);
+  const sample = spoken(cues.slice(4), 30);
+  assert.deepEqual(locate(sample), []);
+  assert.equal(Math.round(locate(sample, { from: 12, narrowed: true })[0].offset), 30);
+  assert.equal(Math.round(locate(sample, { offsets: [30] })[0].offset), 30);
+});
+
+test('matching supports scripts without spaces and ignores sound labels', () => {
+  const cues = cuesFor(['駅に到着しました。', '明日は雨が降ります。', 'Music']);
+  const { locate } = createTranscriptIndex(cues);
+  assert.equal(Math.round(locate(spoken(cues.slice(0, 2), -4))[0].offset), -4);
+  assert.deepEqual(spokenWords([{ start: 0, end: 5, text: ' [Music] (upbeat music) ♪' }]), []);
+});
+
+test('a cue stretched by music starts where its words are heard', async () => {
+  const episode = simulateEpisode(7, { inserted: [[1500, 90]], errors: 0 });
+  // Publish the first cue after the break 20 seconds early, as if it began with the music.
+  const at = episode.cues.findIndex(cue => cue.start >= 1500);
+  const shift = 20;
+  for (const cue of episode.cues.slice(at)) {
+    cue.start += shift;
+    cue.end += shift;
+  }
+  episode.cues[at].start -= shift;
+  const result = await run(episode);
+  const rows = applyTimingCorrections(episode.cues, result.corrections, episode.duration, false, result.skipped);
+  assert.ok(Math.abs(rows[at].start - 1590) <= 2, String(rows[at].start));
+  assert.ok(Math.abs(rows[at + 1].start - episode.mediaTime(episode.cues[at + 1].start - shift)) <= 2);
 });

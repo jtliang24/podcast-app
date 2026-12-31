@@ -72,14 +72,13 @@ function highlight(text: string, matches: TranscriptMatch[] | undefined, current
  * and `content-visibility: auto` lets the browser skip laying out rows that are off screen.
  */
 const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, showSpeaker, matches, currentMatch, formatTime, onSelect, onSync, showTimes, duration }: RowProps) {
-  const { start, end, speaker, text, pause } = paragraph;
+  const { start, end, speaker, text, gap, skipped, approximate } = paragraph;
   const [actionsOpen, setActionsOpen] = useState(false);
-  const seekable = onSelect !== undefined && start !== undefined && Number.isFinite(start)
+  const seekable = !skipped && onSelect !== undefined && start !== undefined && Number.isFinite(start)
     && start >= 0 && (duration <= 0 || start <= duration);
-  const canSync = !pause && onSync !== undefined && start !== undefined;
-  const time = start !== undefined ? formatTime(start) : undefined;
-  const seconds = pause ? Math.round(end! - start!) : 0;
-  const label = pause ? `${time}–${formatTime(end!)} · Estimated pause (${Math.floor(seconds / 60)}m ${seconds % 60}s)` : time;
+  const canSync = !gap && onSync !== undefined && start !== undefined;
+  const time = start !== undefined ? `${approximate ? '~' : ''}${formatTime(start)}` : undefined;
+  const label = gap ? `${time}–${formatTime(end!)} · Not in transcript` : skipped ? 'Not in this download' : time;
   return (
     <li
       data-paragraph={index}
@@ -88,7 +87,7 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
         // Selecting text to copy it is not a tap.
         if (window.getSelection()?.isCollapsed !== false) onSelect(start);
       } : undefined}
-      className={`rounded-lg px-3 py-2 [contain-intrinsic-size:auto_5rem] [content-visibility:auto] ${seekable ? 'cursor-pointer hover:bg-slate-800/60' : ''} ${active ? 'bg-slate-800 text-white' : 'text-slate-300'}`}
+      className={`rounded-lg px-3 py-2 [contain-intrinsic-size:auto_5rem] [content-visibility:auto] ${seekable ? 'cursor-pointer hover:bg-slate-800/60' : ''} ${active ? 'bg-slate-800 text-white' : skipped ? 'text-slate-500' : 'text-slate-300'}`}
     >
       {(showSpeaker || showTimes) && (
         <div className="mb-0.5 flex items-baseline gap-2 text-xs">
@@ -96,7 +95,7 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
           {seekable ? (
             <button
               type="button"
-              aria-label={pause ? label : `Play from ${time}`}
+              aria-label={gap ? label : `Play from ${approximate ? 'about ' : ''}${formatTime(start)}`}
               onClick={event => {
                 event.stopPropagation();
                 onSelect(start);
@@ -110,7 +109,7 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
             <button
               type="button"
               className="ml-auto grid h-8 w-10 place-items-center rounded text-slate-300 hover:bg-slate-700"
-              aria-label={`Paragraph actions at ${time}`}
+              aria-label={skipped ? 'Paragraph actions' : `Paragraph actions at ${time}`}
               aria-expanded={actionsOpen}
               onClick={event => {
                 event.stopPropagation();
@@ -122,7 +121,7 @@ const TranscriptRow = memo(function TranscriptRow({ index, paragraph, active, sh
           )}
         </div>
       )}
-      {!pause && <p className="break-words leading-relaxed">{highlight(text, matches, currentMatch)}</p>}
+      {!gap && <p className="break-words leading-relaxed">{highlight(text, matches, currentMatch)}</p>}
       {canSync && actionsOpen && (
         <button
           type="button"
@@ -162,7 +161,7 @@ const TranscriptRows = memo(function TranscriptRows({ paragraphs, active, showSp
           key={index}
           index={index}
           paragraph={paragraph}
-          active={index === active}
+          active={index === active && !paragraph.gap}
           showSpeaker={showSpeaker[index]}
           matches={matchesByParagraph.get(index)}
           currentMatch={currentMatch?.paragraph === index ? currentMatch : undefined}
@@ -206,16 +205,19 @@ function TranscriptView({
   transcript, analysis, download, currentTime, seek, formatTime, duration: playerDuration, manualSync,
 }: TranscriptPanelProps & { transcript: Extract<TranscriptPanelProps['transcript'], { status: 'ready' }> }) {
   const { timed, segments, group } = transcript;
-  const automaticCorrections = analysis.saved?.corrections;
+  const { timing } = analysis;
   const duration = seek || analysis.through !== undefined ? playerDuration : analysis.saved?.duration ?? playerDuration;
   const busy = analysis.progress !== undefined;
+  /** Nothing matched, so the whole episode is unresolved. */
+  const unmatched = analysis.search?.unresolved.some(({ start, end }) => start <= 0 && end >= (analysis.saved?.duration ?? Infinity));
   const manual = manualSync?.corrections;
   const [invalidSync, setInvalidSync] = useState(false);
   const paragraphs = useMemo(() => {
-    if (!timed || (!manual?.length && !automaticCorrections?.length)) return transcript.paragraphs;
-    return displayTranscript(segments, automaticCorrections ?? [], manual ?? [], analysis.estimates, duration, group)
+    const aligned = timing && (timing.corrections.length || timing.gaps?.length || timing.skipped?.length);
+    if (!timed || (!manual?.length && !aligned)) return transcript.paragraphs;
+    return displayTranscript(segments, timing ?? { corrections: [] }, manual ?? [], duration, group)
       ?? transcript.paragraphs;
-  }, [timed, transcript.paragraphs, segments, group, duration, manual, automaticCorrections, analysis.estimates]);
+  }, [timed, transcript.paragraphs, segments, group, duration, manual, timing]);
   const searchId = useId();
   const [query, setQuery] = useState('');
   const [matchIndex, setMatchIndex] = useState(0);
@@ -305,15 +307,15 @@ function TranscriptView({
   const syncParagraph = useCallback((cueStart: number) => {
     if (!changeManual || pausedTime === undefined) return;
     const next = mergeTimingCorrections(manual ?? [], [{ cueStart, mediaTime: pausedTime }]);
-    const combined = mergeTimingCorrections(automaticCorrections ?? [], next);
-    if (!applyTimingCorrections(segments, combined, duration, group)) {
+    const combined = mergeTimingCorrections(timing?.corrections ?? [], next);
+    if (!applyTimingCorrections(segments, combined, duration, group, timing?.skipped)) {
       setInvalidSync(true);
       return;
     }
     setInvalidSync(false);
     changeManual(next);
     resumeFollowing();
-  }, [changeManual, pausedTime, manual, automaticCorrections, segments, duration, group, resumeFollowing]);
+  }, [changeManual, pausedTime, manual, timing, segments, duration, group, resumeFollowing]);
 
   const step = (delta: number) => {
     if (!matches.length || !currentMatch) return;
@@ -378,9 +380,9 @@ function TranscriptView({
             : analysis.generatedTranscript ? 'Generated on this device with Whisper.'
             : download.downloading ? 'Downloading audio…'
             : !download.downloaded ? 'Download the episode first, then press Align transcript again.'
-            : analysis.search?.unresolved.length ? 'Alignment incomplete.'
-            : analysis.saved && !analysis.search?.estimates && (!analysis.estimates.length || analysis.estimates.length !== analysis.saved.corrections.length)
-              ? 'Saved timing available. Select Align transcript to check for pauses.'
+            : unmatched ? 'No matching speech found. Pause and sync a paragraph by hand.'
+            : analysis.saved && analysis.search?.version === undefined
+              ? 'Saved timing available. Select Align transcript to check it again.'
             : analysis.saved ? analysis.saved.corrections.length ? 'Transcript aligned.' : 'Speech matches the published timing.'
             : 'Uses a 32.2 MB speech model downloaded on first use.')}
           {analysis.through !== undefined && (
@@ -392,9 +394,9 @@ function TranscriptView({
           {analysis.probe && (
             <span> Checking {formatTime(analysis.probe.start)}–{formatTime(analysis.probe.end)}.</span>
           )}
-          {analysis.search?.unresolved.map(({ start, end }) => (
+          {!busy && !unmatched && analysis.search?.unresolved.map(({ start, end }) => (
             <span key={`${start}-${end}`} className="block text-amber-300">
-              Review {formatTime(start)}–{formatTime(end)}.
+              Timing is approximate from {formatTime(start)} to {formatTime(end)}.
             </span>
           ))}
           {analysis.otherSource && (
