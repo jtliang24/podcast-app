@@ -9,7 +9,7 @@ import {
 import type { DownloadPreferences } from '../services/downloadPreferences';
 import { orderedQueue } from '../services/playbackQueue';
 import type { DownloadConnection } from '../services/android';
-import type { AppState, Episode, EpisodeQueue } from '../types';
+import type { AppState, DownloadRemoval, Episode, EpisodeQueue } from '../types';
 
 export function useDownloadPreferences(ready: boolean, state: AppState) {
   const [preferences, setPreferences] = useState(() => readDownloadPreferences(localStorage));
@@ -84,9 +84,11 @@ export function useDownloadStorage() {
     return removal;
   }, [refreshDownloads]);
 
-  const removeFinishedDownloads = useCallback(async (ids: string[]) => {
-    // Keep automatic queue downloads from immediately restoring these files.
-    setFinishedIds(previous => new Set([...previous, ...ids]));
+  const removeDownloads = useCallback(async (ids: string[], removal: DownloadRemoval) => {
+    if (removal === 'finished') {
+      // Keep automatic queue downloads from immediately restoring these files.
+      setFinishedIds(previous => new Set([...previous, ...ids]));
+    }
     const results = await Promise.allSettled(ids.map(id => removeDownload(id, false)));
     if (isAndroid) await refreshDownloads();
     return results.some(result => result.status === 'rejected');
@@ -143,7 +145,7 @@ export function useDownloadStorage() {
   }, [refreshDownloads, removeFinished]);
 
   return {
-    downloadsReady, downloadedEpisodes, downloadingIds, startDownload, removeDownload, removeFinishedDownloads,
+    downloadsReady, downloadedEpisodes, downloadingIds, startDownload, removeDownload, removeDownloads,
     refreshDownloads, finishDownload, finishedIds, forgetUnqueuedCompletions,
   };
 }

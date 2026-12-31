@@ -14,7 +14,7 @@ import { getPreferences, speedFor } from './services/preferences';
 import { withoutLegacyDownloadPreferences } from './services/downloadPreferences';
 import { latestEpisodeRelease, releaseDatesByPodcast, sortSubscriptions } from './services/subscriptionSort';
 import { moveQueuedEpisode, normalizeState, queueEpisode, removeQueuedEpisode } from './services/playbackQueue';
-import type { Podcast, Episode, SortOrder, QueueAction, QueueEpisode, QueueTier } from './types';
+import type { DownloadRemoval, Podcast, Episode, SortOrder, QueueAction, QueueEpisode, QueueTier } from './types';
 import { ArrowLeft, Loader2, FolderOpen, Plus, Cloud, X } from 'lucide-react';
 import { INITIAL_STATE } from './types';
 
@@ -184,11 +184,11 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
   const [isRefreshingNewReleases, setIsRefreshingNewReleases] = useState(false);
   const attemptedReleaseDateBackfill = useRef(false);
   const releasesRequestInFlight = useRef(false);
-  const { downloadsReady, downloadedEpisodes, downloadingIds, removeDownload, removeFinishedDownloads } = downloads;
+  const { downloadsReady, downloadedEpisodes, downloadingIds, removeDownload, removeDownloads } = downloads;
 
   const [actionError, setActionError] = useState<{ visit: number; message: string } | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [isRemovingFinishedDownloads, setIsRemovingFinishedDownloads] = useState(false);
+  const [removingDownloads, setRemovingDownloads] = useState<DownloadRemoval | null>(null);
   const [opmlStatus, setOpmlStatus] = useState<{ busy: boolean; message: string; error?: boolean } | null>(null);
   const preferences = getPreferences(state);
   const { skipBackwardSeconds, skipForwardSeconds } = preferences;
@@ -203,14 +203,18 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     }
   }, [removeDownload]);
 
-  const handleRemoveFinishedDownloads = async (ids: string[]) => {
-    setIsRemovingFinishedDownloads(true);
+  const handleRemoveDownloads = async (ids: string[], removal: DownloadRemoval) => {
+    setRemovingDownloads(removal);
     setDownloadError(null);
     try {
-      const hasFailures = await removeFinishedDownloads(ids);
-      if (hasFailures) setDownloadError('Could not remove all finished downloads.');
+      const hasFailures = await removeDownloads(ids, removal);
+      if (hasFailures) {
+        setDownloadError(removal === 'finished'
+          ? 'Could not remove all finished downloads.'
+          : 'Could not remove all downloads not in queue.');
+      }
     } finally {
-      setIsRemovingFinishedDownloads(false);
+      setRemovingDownloads(null);
     }
   };
 
@@ -955,14 +959,15 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
             <DownloadsView 
               state={state}
               downloadedEpisodes={downloadedEpisodes}
-              currentEpisode={currentEpisode}
+              currentEpisode={activeEpisode}
+              queueActions={queueActions}
               isPlaying={isPlaying}
               playEpisode={playEpisode}
               onShowDescription={showEpisode}
               handleDownload={handleDownload}
               handleDeleteDownload={handleDeleteDownload}
-              onRemoveFinishedDownloads={handleRemoveFinishedDownloads}
-              isRemovingFinishedDownloads={isRemovingFinishedDownloads}
+              onRemoveDownloads={handleRemoveDownloads}
+              removingDownloads={removingDownloads}
               addToQueue={addToQueue}
               toggleEpisodePlayed={toggleEpisodePlayed}
             />

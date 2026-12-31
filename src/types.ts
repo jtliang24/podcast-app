@@ -24,6 +24,8 @@ export interface TranscriptRef {
   rel?: string;
 }
 
+export type DownloadRemoval = 'finished' | 'unqueued';
+
 export interface Episode {
   id: string;
   podcastId: string;
