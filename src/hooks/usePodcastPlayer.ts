@@ -6,7 +6,7 @@ import type { ResumePoint } from '../services/driveSync';
 import type { StateUpdate } from '../services/profileChanges';
 import { recordPodcastPlay } from '../services/subscriptionSort';
 import { speedFor } from '../services/preferences';
-import { nextEpisode, removeQueuedEpisode, switchQueuedEpisode } from '../services/playbackQueue';
+import { advanceQueue, switchQueuedEpisode } from '../services/playbackQueue';
 import { useSleepTimer } from './useSleepTimer';
 import { clampVolume, PLAYER_VOLUME_KEY, readVolume, supportsVolume } from '../services/playerVolume';
 
@@ -391,15 +391,14 @@ export function usePodcastPlayer({
     // Read the latest queue and persist the handoff and completion together.
     let next: ResumePoint | undefined;
     await updateState(prev => {
-      const waiting = removeQueuedEpisode(prev.queue, episode.id);
-      const upcoming = nextEpisode(waiting);
+      const { upcoming, queue } = advanceQueue(prev.queue, episode.id);
       const playbackProgress = { ...prev.playbackProgress };
       delete playbackProgress[episode.audioUrl];
       next = upcoming ? { episode: upcoming, time: playbackProgress[upcoming.audioUrl]?.currentTime ?? 0 } : undefined;
       return {
         ...prev, playbackProgress, lastPlayingEpisode: upcoming,
         podcastLastPlayed: recordPodcastPlay(prev.podcastLastPlayed, episode.podcastId, finishedAt),
-        queue: upcoming ? removeQueuedEpisode(waiting, upcoming.id) : waiting,
+        queue,
         playedEpisodes: { ...prev.playedEpisodes, [episode.id]: true },
       };
     }, true);

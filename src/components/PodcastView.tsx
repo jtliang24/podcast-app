@@ -1,6 +1,6 @@
 import React from 'react';
 import { Loader2, ChevronDown, CheckCircle2 } from 'lucide-react';
-import type { AppState, Episode, Podcast, SortOrder, QueueEpisode } from '../types';
+import type { AppState, Episode, Podcast, SortOrder, QueueAction, QueueEpisode } from '../types';
 import EpisodeItem from './EpisodeItem';
 
 interface PodcastViewProps {
@@ -18,6 +18,7 @@ interface PodcastViewProps {
   handleDownload: (episode: Episode) => void;
   handleDeleteDownload: (id: string) => void;
   addToQueue: QueueEpisode;
+  queueActions: ReadonlyMap<string, QueueAction>;
   toggleEpisodePlayed: (id: string, played: boolean) => void;
   handleMarkOlderAsPlayed: (episode: Episode) => void;
   toggleHidePlayed: (contextId: string, hidden: boolean) => void;
@@ -40,6 +41,7 @@ const PodcastView: React.FC<PodcastViewProps> = ({
   handleDownload,
   handleDeleteDownload,
   addToQueue,
+  queueActions,
   toggleEpisodePlayed,
   handleMarkOlderAsPlayed,
   toggleHidePlayed,
@@ -118,6 +120,7 @@ const PodcastView: React.FC<PodcastViewProps> = ({
                 onDownload={handleDownload}
                 onDeleteDownload={handleDeleteDownload}
                 onAddToQueue={addToQueue}
+                queueAction={queueActions.get(e.id)}
                 artworkUrl={selectedPodcast.artworkUrl}
                 isPlayed={state.playedEpisodes[e.id]}
                 onTogglePlayed={toggleEpisodePlayed}

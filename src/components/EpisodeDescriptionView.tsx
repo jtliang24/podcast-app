@@ -5,7 +5,7 @@ import {
   Play, Pause, ArrowLeft,
   ArrowDownToLine, Loader2, CheckCircle2, Clock, Calendar, FileText
 } from 'lucide-react';
-import type { Episode, Podcast, QueueEpisode } from '../types';
+import type { Episode, Podcast, QueueAction, QueueEpisode } from '../types';
 import EpisodeQueueActions from './EpisodeQueueActions';
 import TranscriptPanel from './TranscriptPanel';
 import { useTranscript } from '../hooks/useTranscript';
@@ -21,6 +21,7 @@ interface EpisodeDescriptionViewProps {
   isCurrent: boolean;
   isPlaying: boolean;
   onAddToQueue: QueueEpisode;
+  queueAction?: QueueAction;
   onDeleteDownload: (id: string) => void;
   transcriptDownload: TranscriptDownload;
 }
@@ -41,6 +42,7 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
   isCurrent,
   isPlaying,
   onAddToQueue,
+  queueAction,
   onDeleteDownload,
   transcriptDownload
 }) => {
@@ -132,8 +134,9 @@ const EpisodeDescriptionView: React.FC<EpisodeDescriptionViewProps> = ({
         </button>
 
         {!isCurrent && <EpisodeQueueActions
+          marked={queueAction}
           onAction={action => onAddToQueue(episode, action)}
-          className="flex items-center rounded-2xl bg-slate-800 px-5 py-4 font-bold text-white transition-colors hover:bg-slate-700"
+          className="flex max-w-full items-center rounded-2xl px-5 py-4 text-left font-bold transition-colors"
         />}
 
         {downloadStatus === 'none' && (

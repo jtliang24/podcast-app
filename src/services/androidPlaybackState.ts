@@ -5,7 +5,7 @@ import { versionTime } from './profileChanges.ts';
 import type { Profile } from './profileChanges.ts';
 import { getPreferences, speedFor } from './preferences.ts';
 import { recordPodcastPlay } from './subscriptionSort.ts';
-import { orderedQueue, queueEpisode, removeQueuedEpisode } from './playbackQueue.ts';
+import { orderedQueue, prependQueuedEpisode, promoteNext, withoutQueuedEpisode } from './playbackQueue.ts';
 import type { SleepTimer } from './sleepTimer.ts';
 
 /** How far a reported `time` timer may drift from the one shown before it's replaced. */
@@ -89,9 +89,9 @@ export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackS
     if (previous?.lastUpdated > change.updated) continue;
     if (change.updated > queueUpdated) {
       if (change.finished || (change.selected && previous?.lastUpdated !== change.updated)) {
-        queue = removeQueuedEpisode(queue, id);
+        queue = withoutQueuedEpisode(queue, id);
       } else if (change.demoted && previous?.lastUpdated !== change.updated) {
-        queue = queueEpisode(queue, change.episode, 'play-next');
+        queue = prependQueuedEpisode(queue, change.episode);
       }
     }
     if (change.finished) {
@@ -113,6 +113,6 @@ export function applyAndroidPlayback(state: AppState, playback: AndroidPlaybackS
   const existingProgress = existing ? state.playbackProgress[existing.audioUrl]?.lastUpdated ?? 0 : 0;
   const useNativeSession = sessionTime > Math.max(sessionUpdated, incomingProgress) && sessionTime >= existingProgress;
   const episode = useNativeSession ? playback.episode : existing;
-  if (useNativeSession && episode && sessionTime > queueUpdated) queue = removeQueuedEpisode(queue, episode.id);
-  return { ...state, playbackProgress, playedEpisodes, podcastLastPlayed, queue, lastPlayingEpisode: episode };
+  if (useNativeSession && episode && sessionTime > queueUpdated) queue = withoutQueuedEpisode(queue, episode.id);
+  return { ...state, playbackProgress, playedEpisodes, podcastLastPlayed, queue: promoteNext(queue), lastPlayingEpisode: episode };
 }

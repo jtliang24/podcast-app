@@ -1,6 +1,6 @@
 import React from 'react';
 import { Clock, RotateCw, Loader2, CheckCircle2 } from 'lucide-react';
-import type { AppState, Episode, QueueEpisode } from '../types';
+import type { AppState, Episode, QueueAction, QueueEpisode } from '../types';
 import EpisodeItem from './EpisodeItem';
 
 interface NewReleasesViewProps {
@@ -18,6 +18,7 @@ interface NewReleasesViewProps {
   handleDownload: (episode: Episode) => void;
   handleDeleteDownload: (id: string) => void;
   addToQueue: QueueEpisode;
+  queueActions: ReadonlyMap<string, QueueAction>;
   toggleEpisodePlayed: (id: string, played: boolean) => void;
 }
 
@@ -36,6 +37,7 @@ const NewReleasesView: React.FC<NewReleasesViewProps> = ({
   handleDownload,
   handleDeleteDownload,
   addToQueue,
+  queueActions,
   toggleEpisodePlayed
 }) => {
   return (
@@ -111,6 +113,7 @@ const NewReleasesView: React.FC<NewReleasesViewProps> = ({
                 onDownload={handleDownload}
                 onDeleteDownload={handleDeleteDownload}
                 onAddToQueue={addToQueue}
+                queueAction={queueActions.get(e.id)}
                 artworkUrl={podcast?.artworkUrl}
                 isPlayed={state.playedEpisodes[e.id]}
                 onTogglePlayed={toggleEpisodePlayed}

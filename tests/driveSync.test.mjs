@@ -15,6 +15,17 @@ const position = time => state => ({
   playbackProgress: { ...state.playbackProgress, audio: { episodeUrl: 'audio', currentTime: time, duration: 100, lastUpdated: time } },
 });
 
+test('a legacy snapshot resolves a pending session before promoting the next episode', () => {
+  const next = { ...ep, id: 'next', audioUrl: 'next' };
+  const later = { ...ep, id: 'later', audioUrl: 'later' };
+  const offline = newProfile();
+  recordEdit(offline, position(20), 'phone', true, 100);
+  const seeded = seedProfile(offline, { queue: [ep, next, later] });
+  assert.deepEqual(seeded.state.lastPlayingEpisode, ep);
+  assert.deepEqual(seeded.state.queue, { primary: [next], secondary: [later] });
+  assert.equal(seeded.pending.length, 1);
+});
+
 test('concurrent devices converge after rewinds, retries, removals and same-time edits', () => {
   const baseline = { subscriptions: [show], hidePlayedEpisodes: { old: true } };
   const phone = newProfile(baseline);
@@ -271,8 +282,9 @@ test('a warm pull preserves edits during pagination and publishes only the final
   assert.equal(events.ready, true);
   assert.equal(resumePoint(events.state).time, 10);
   assert.equal(events.remote, undefined);
-  const queue = { primary: [], secondary: [{ ...ep, id: 'new', audioUrl: 'new' }] };
-  assert.equal(await engine.edit(state => ({ ...state, queue }), true), true);
+  const added = { ...ep, id: 'new', audioUrl: 'new' };
+  const queue = { primary: [added], secondary: [] };
+  assert.equal(await engine.edit(state => ({ ...state, queue: { primary: [], secondary: [added] } }), true), true);
   assert.equal(events.remote, undefined);
   reply.resolve();
   await until(() => events.remote?.time === 45 && events.status === 'Synced');

@@ -1,6 +1,6 @@
 import type { AppState, Episode, Podcast } from '../types.ts';
 import type { legacyDownloadFields } from './downloadPreferences.ts';
-import { normalizeQueue, normalizeState, orderedQueue } from './playbackQueue.ts';
+import { normalizeQueue, normalizeState, orderedQueue, promoteNext } from './playbackQueue.ts';
 import type { StateSnapshot } from './playbackQueue.ts';
 import type { CompressionCleanup, CompressionSettings } from './driveArchive.ts';
 
@@ -63,7 +63,8 @@ export interface Profile {
 }
 
 export function newProfile(snapshot?: StateSnapshot): Profile {
-  return { state: normalizeState(snapshot ?? {}), seeded: !!snapshot, clock: 0, versions: {}, applied: {}, pending: [] };
+  const legacyQueue = Array.isArray(snapshot?.queue) ? snapshot.queue : undefined;
+  return { state: normalizeState(snapshot ?? {}), legacyQueue, seeded: !!snapshot, clock: 0, versions: {}, applied: {}, pending: [] };
 }
 
 function diffEntries<K extends MapField | 'subscriptions'>(
@@ -84,7 +85,9 @@ export function versionTime(versions: Profile['versions'] | undefined, field: Sc
 export function recordEdit(profile: Profile, update: StateUpdate, device: string, urgent = false, now = Date.now(), routine = false,
   observedAt?: number) {
   const before = profile.state;
-  const after = typeof update === 'function' ? update(before, profile.versions) : update;
+  const edited = typeof update === 'function' ? update(before, profile.versions) : update;
+  const queue = promoteNext(edited.queue);
+  const after = queue === edited.queue ? edited : { ...edited, queue };
   const changes: Change[] = [];
   if (before.subscriptions !== after.subscriptions) {
     const byFeed = (items: Podcast[]) => Object.fromEntries(items.map(p => [p.feedUrl, p]));
@@ -179,7 +182,7 @@ export function applyBatch(profile: Profile, batch: Batch) {
       state.lastPlayingEpisode = change.value;
     } else if (change.field === 'queue') {
       profile.legacyQueue = Array.isArray(change.value) ? change.value : undefined;
-      state.queue = normalizeQueue(change.value);
+      if (!profile.legacyQueue) state.queue = normalizeQueue(change.value);
     } else if (change.field === 'subscriptions') {
       const items = state.subscriptions.filter(p => p.feedUrl !== change.key);
       if (change.value) items.push(change.value);
@@ -206,11 +209,11 @@ export function applyBatch(profile: Profile, batch: Batch) {
   }
   if (profile.legacyQueue) {
     // A legacy queue can arrive before the session batch that identifies its current episode.
-    const current = profile.state.lastPlayingEpisode;
-    const waiting = profile.legacyQueue.filter(item => item.id !== current?.id);
-    const previous = profile.state.queue.secondary;
-    if (waiting.length !== previous.length || waiting.some((item, index) => item !== previous[index])) {
-      profile.state.queue = { primary: [], secondary: waiting };
+    const waiting = normalizeQueue(profile.legacyQueue, profile.state.lastPlayingEpisode?.id);
+    const previous = profile.state.queue;
+    if (waiting.primary[0] !== previous.primary[0] || waiting.secondary.length !== previous.secondary.length
+      || waiting.secondary.some((item, index) => item !== previous.secondary[index])) {
+      profile.state.queue = waiting;
     }
   }
   profile.clock = Math.max(profile.clock, time);
@@ -229,7 +232,7 @@ function applyEpisodeMetadata(profile: Profile, episode: Episode, time: number, 
 export function seedProfile(profile: Profile, snapshot: StateSnapshot) {
   if (profile.seeded) return profile;
   const seeded = { ...profile, ...newProfile(snapshot), episodes: undefined, sessionUrl: undefined,
-    legacyQueue: undefined, pending: profile.pending };
+    pending: profile.pending };
   for (const { batch } of seeded.pending) applyBatch(seeded, batch);
   return seeded;
 }

@@ -14,7 +14,7 @@ import { getPreferences, speedFor } from './services/preferences';
 import { withoutLegacyDownloadPreferences } from './services/downloadPreferences';
 import { latestEpisodeRelease, releaseDatesByPodcast, sortSubscriptions } from './services/subscriptionSort';
 import { moveQueuedEpisode, normalizeState, queueEpisode, removeQueuedEpisode } from './services/playbackQueue';
-import type { Podcast, Episode, SortOrder, QueueEpisode, QueueTier } from './types';
+import type { Podcast, Episode, SortOrder, QueueAction, QueueEpisode, QueueTier } from './types';
 import { ArrowLeft, Loader2, FolderOpen, Plus, Cloud, X } from 'lucide-react';
 import { INITIAL_STATE } from './types';
 
@@ -283,10 +283,16 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
     else delete speeds[speedPodcastId];
     return { ...previous, podcastPlaybackSpeeds: speeds };
   });
-  const activeEpisode = currentEpisode ?? state.lastPlayingEpisode;
+  const activeEpisode = currentEpisode ?? state.lastPlayingEpisode ?? null;
   const currentId = activeEpisode?.id;
   const waiting = useMemo(() => currentId ? removeQueuedEpisode(state.queue, currentId) : state.queue,
     [state.queue, currentId]);
+  const queueActions = useMemo(() => {
+    const actions = new Map<string, QueueAction>();
+    waiting.primary.forEach((episode, index) => actions.set(episode.id, index === 0 ? 'play-next' : 'play-up-next'));
+    waiting.secondary.forEach(episode => actions.set(episode.id, 'add-to-queue'));
+    return actions;
+  }, [waiting]);
   // Download Management
   const { requestDownload: handleDownload, confirmation, answerConfirmation } = useDownloadPolicy({
     connection, ready, playbackReady, currentEpisode: activeEpisode, queue: waiting,
@@ -938,7 +944,8 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
                 ? () => showEpisodePodcast(page.episode.podcastId, selectedEpisodePodcast) : undefined}
               onBack={back}
               onPlay={playEpisode}
-              isCurrent={currentEpisode?.id === page.episode.id}
+              isCurrent={currentId === page.episode.id}
+              queueAction={queueActions.get(page.episode.id)}
               isPlaying={isPlaying}
               onAddToQueue={addToQueue}
               onDeleteDownload={handleDeleteDownload}
@@ -961,12 +968,13 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
             />
           ) : page.kind === 'new-releases' ? (
             <NewReleasesView
+              queueActions={queueActions}
               filteredReleases={filteredReleases}
               state={state}
               isRefreshingNewReleases={isRefreshingNewReleases}
               loadNewReleases={loadNewReleases}
               toggleHidePlayed={toggleHidePlayed}
-              currentEpisode={currentEpisode}
+              currentEpisode={activeEpisode}
               isPlaying={isPlaying}
               playEpisode={playEpisode}
               onShowDescription={showEpisode}
@@ -991,7 +999,8 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
               isLoadingEpisodes={!podcastPage.episodes && !podcastPage.error}
               episodes={episodes}
               allEpisodes={allEpisodes}
-              currentEpisode={currentEpisode}
+              currentEpisode={activeEpisode}
+              queueActions={queueActions}
               isPlaying={isPlaying}
               playEpisode={playEpisode}
               onShowDescription={showEpisode}
@@ -1015,7 +1024,7 @@ function Library({ storage, profile, libraryReady, downloads, downloadSettings, 
           {compressionIndicator}
           <QueueView
             queue={waiting}
-            currentEpisode={currentEpisode ?? state.lastPlayingEpisode ?? null}
+            currentEpisode={activeEpisode}
             podcasts={state.subscriptions}
             onBack={back}
             onShowDescription={showEpisode}

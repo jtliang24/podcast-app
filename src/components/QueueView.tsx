@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent } from 'react';
 import { ArrowDown, ArrowDownToLine, ArrowLeft, ArrowUp, ArrowUpToLine, GripVertical, Play, Podcast as PodcastIcon, Trash2 } from 'lucide-react';
 import type { Episode, EpisodeQueue, Podcast, QueueTier } from '../types';
@@ -46,7 +46,7 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onS
   const heading = useRef<HTMLHeadingElement>(null);
   const view = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
-  const focusAfterMove = useRef<{ id: string; tier: QueueTier; control: string } | null>(null);
+  const focusAfterMove = useRef<{ id: string; control: string } | null>(null);
   const [drop, setDrop] = useState<DropTarget | null>(null);
 
   useEffect(() => {
@@ -56,14 +56,14 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onS
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const target = focusAfterMove.current;
     if (!target) return;
-    const row = view.current?.querySelector(`[data-queue-tier="${target.tier}"] [data-queue-episode="${CSS.escape(target.id)}"]`);
-    if (row) {
-      focusAfterMove.current = null;
-      row.querySelector<HTMLButtonElement>(target.control)?.focus();
-    }
+    focusAfterMove.current = null;
+    const row = view.current?.querySelector(`[data-queue-episode="${CSS.escape(target.id)}"]`);
+    const button = row?.querySelector<HTMLButtonElement>(target.control);
+    if (button && !button.disabled) button.focus();
+    else row?.querySelector<HTMLButtonElement>('[data-drag-handle]')?.focus();
   }, [queue]);
 
   const startDrag = (event: PointerEvent<HTMLButtonElement>, id: string) => {
@@ -104,9 +104,9 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onS
     }
   };
 
-  const moveBetweenTiers = (id: string, tier: QueueTier, control: string) => {
-    focusAfterMove.current = { id, tier, control };
-    onMove(id, tier);
+  const moveWithFocus = (id: string, tier: QueueTier, control: string, beforeId?: string) => {
+    focusAfterMove.current = { id, control };
+    onMove(id, tier, beforeId);
   };
 
   const moveWithKeys = (event: KeyboardEvent<HTMLButtonElement>, tier: QueueTier, index: number) => {
@@ -117,9 +117,9 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onS
     const up = event.key === 'ArrowUp';
     if (event.shiftKey) {
       const destination = up ? 'primary' : 'secondary';
-      if (destination !== tier) moveBetweenTiers(id, destination, '[data-drag-handle]');
+      if (destination !== tier) moveWithFocus(id, destination, '[data-drag-handle]');
     } else if (up ? index > 0 : index < episodes.length - 1) {
-      onMove(id, tier, episodes[index + (up ? -1 : 2)]?.id);
+      moveWithFocus(id, tier, '[data-drag-handle]', episodes[index + (up ? -1 : 2)]?.id);
     }
   };
 
@@ -188,16 +188,16 @@ export default function QueueView({ queue, currentEpisode, podcasts, onBack, onS
                           <Play size={17} aria-hidden="true" />
                         </button>
                         <button type="button" className={control} title="Move up" aria-label={`Move ${episode.title} up`}
-                          disabled={index === 0} onClick={() => onMove(episode.id, tier, episodes[index - 1]?.id)}>
+                          disabled={index === 0} onClick={() => moveWithFocus(episode.id, tier, '[title="Move up"]', episodes[index - 1]?.id)}>
                           <ArrowUp size={17} aria-hidden="true" />
                         </button>
                         <button type="button" className={control} title="Move down" aria-label={`Move ${episode.title} down`}
-                          disabled={index === episodes.length - 1} onClick={() => onMove(episode.id, tier, episodes[index + 2]?.id)}>
+                          disabled={index === episodes.length - 1} onClick={() => moveWithFocus(episode.id, tier, '[title="Move down"]', episodes[index + 2]?.id)}>
                           <ArrowDown size={17} aria-hidden="true" />
                         </button>
                         <button type="button" data-move-tier className={control} title={`Move to ${tiers[other]}`}
                           aria-label={`Move ${episode.title} to ${tiers[other]}`}
-                          onClick={() => moveBetweenTiers(episode.id, other, '[data-move-tier]')}>
+                          onClick={() => moveWithFocus(episode.id, other, '[data-move-tier]')}>
                           <TierIcon size={17} aria-hidden="true" />
                         </button>
                         <button type="button" className={control} title="Remove from queue"

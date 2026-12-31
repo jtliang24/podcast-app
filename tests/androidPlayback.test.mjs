@@ -36,6 +36,19 @@ test('reconciles episodes completed and started while the WebView was suspended'
   assert.deepEqual(ended.playbackProgress, {});
 });
 
+test('a native handoff promotes the next waiting episode after consuming the selection', () => {
+  const fourth = episode('fourth');
+  const state = { ...INITIAL_STATE, lastPlayingEpisode: first, queue: { primary: [second], secondary: [third, fourth] } };
+  const restored = applyAndroidPlayback(state, {
+    episode: second,
+    changes: [
+      { episode: first, finished: true, updated: 100 },
+      { episode: second, time: 0, duration: 60, updated: 200, selected: true },
+    ],
+  });
+  assert.deepEqual(restored.queue, { primary: [third], secondary: [fourth] });
+});
+
 test('a pending native checkpoint preserves newer listening progress from Drive', () => {
   const recent = { currentTime: 40, lastUpdated: 500 };
   const state = {
@@ -51,7 +64,7 @@ test('a pending native checkpoint preserves newer listening progress from Drive'
   });
 
   assert.equal(restored.lastPlayingEpisode, first);
-  assert.deepEqual(restored.queue, { primary: [], secondary: [second] });
+  assert.deepEqual(restored.queue, { primary: [second], secondary: [] });
   assert.equal(restored.playbackProgress[first.audioUrl], recent);
   assert.equal(restored.playbackProgress[second.audioUrl].currentTime, 15);
 });
@@ -117,6 +130,9 @@ test('an episode replaced by a direct selection returns to the top of the queue 
     ],
   };
   const switched = applyAndroidPlayback(state, playback);
+  const reversed = applyAndroidPlayback({ ...state, queue: { primary: [second], secondary: [third] } },
+    { ...playback, changes: playback.changes.toReversed() });
+  assert.deepEqual(reversed.queue, { primary: [first], secondary: [third] });
   assert.equal(switched.lastPlayingEpisode, second);
   assert.deepEqual(switched.queue, { primary: [first, third], secondary: [] });
   assert.equal(switched.playbackProgress[first.audioUrl].currentTime, 20);
