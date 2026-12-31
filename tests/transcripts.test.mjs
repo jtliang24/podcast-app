@@ -3,7 +3,7 @@ import test from 'node:test';
 import { matchTranscript } from '../src/services/transcriptMatching.ts';
 import { stitchSpeech } from '../src/services/speechChunks.ts';
 import {
-  activeParagraph, applyTimingCorrections, decodeEntities, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
+  activeParagraph, applyTimingCorrections, decodeEntities, displayTranscript, findMatches, groupSegments, MAX_CUE_LINE_LENGTH, mergeTimingCorrections, parseHtmlTranscript, parseTimestamp,
   parseTranscript, pickTranscript, speechSegments, transcriptFormat, transcriptParagraphs, TRANSCRIPT_HTML_CONFIG,
 } from '../src/services/transcripts.ts';
 
@@ -352,6 +352,33 @@ test('two inserted breaks split grouped cues and change the seek and highlight t
   assert.equal(findMatches(adjusted, 'journey')[0].paragraph, 2);
   assert.deepEqual(adBreakCues, original);
   assert.deepEqual(applyTimingCorrections(adBreakCues, [], 235), published);
+});
+
+test('a pause splits a paragraph and owns exactly its playback interval', () => {
+  const cues = [
+    { start: 714, end: 720, text: 'The train pulled into the station.' },
+    { start: 720, end: 725, text: 'We stepped onto the platform.' },
+  ];
+  const original = structuredClone(cues);
+  const automatic = [{ cueStart: 714, mediaTime: 744 }, { cueStart: 720, mediaTime: 840 }];
+  const estimates = [{ cueStart: 720, start: 750, end: 840, beforeOffset: 30, afterOffset: 120 }];
+  assert.equal(groupSegments(cues).length, 1);
+  for (const group of [true, false]) {
+    const rows = displayTranscript(cues, automatic, [], estimates, 900, group);
+    assert.deepEqual(rows.map(row => row.start), [744, 750, 840]);
+    assert.deepEqual(rows[1], { pause: true, text: '', start: 750, end: 840 });
+    for (const [time, index] of [[749.99, 0], [750, 1], [750.01, 1], [839.99, 1], [840, 2], [840.01, 2], [750, 1]]) {
+      assert.equal(activeParagraph(rows, time), index);
+    }
+    assert.deepEqual(findMatches(rows, 'Estimated pause'), []);
+    assert.equal(findMatches(rows, 'platform')[0].paragraph, 2);
+  }
+  for (const manual of [[{ cueStart: 714, mediaTime: 740 }], [{ cueStart: 720, mediaTime: 845 }]]) {
+    assert.ok(!displayTranscript(cues, automatic, manual, estimates, 900, true).some(row => row.pause));
+  }
+  assert.ok(!displayTranscript(cues, [], automatic, [], 900, true).some(row => row.pause));
+  assert.deepEqual(displayTranscript(cues, [], [], [], 900, true), groupSegments(cues));
+  assert.deepEqual(cues, original);
 });
 
 test('manual sync can replace a match or add a negative offset until the next anchor', () => {
